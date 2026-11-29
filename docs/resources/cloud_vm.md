@@ -24,9 +24,10 @@ resource "ibee_cloud_vm" "web" {
   billing_interval = "HOURLY" # or MONTHLY (a one-month commitment); HOURLY when omitted
   ssh_key_ids      = ["SSH_KEY_ID"]
 
-  # Required to destroy the VM (no default): release, or reserve to keep the
+  # Required to destroy the VM (no default): release; reserve to keep the
   # address as a billed Reserved IP, which also needs
-  # delete_reserved_ip_billing_catalog = jsonencode({ sku_id = "..." }) from the Billing catalog.
+  # delete_reserved_ip_billing_catalog = jsonencode({ sku_id = "..." }) from the Billing catalog;
+  # or keep when the VM's IP is already a Reserved IP (sends no IP choice).
   delete_public_ip_action = "release"
 }
 ```
@@ -37,7 +38,7 @@ resource "ibee_cloud_vm" "web" {
 | --- | --- | --- | --- |
 | `billing_interval` | `string` | Optional, Defaulted | Billing term: HOURLY (default for new VMs) or MONTHLY, a one-month commitment. Create copies the plan's billing_catalog and merges in the matching entry of its billing_options; the API checks the selection. Omitting it on an existing VM keeps the recorded term. No API operation changes the term, so changing it replaces the VM; the API refuses to delete or resize a committed VM (409 VM_COMMITTED) and deleting a VM does not cancel contractual charges. |
 | `cpu` | `number` | Read-only |  |
-| `delete_public_ip_action` | `string` | Optional | What destroy does with the VM's automatically assigned public IP, sent as public_ip_action: release (the address goes with the VM) or reserve (it becomes a Reserved IP in the workspace, which keeps billing until you release it; needs delete_reserved_ip_billing_catalog). There is no default: the choice is yours, and destroy (or a change that replaces the VM) fails before calling the API while it is unset. Destroy uses the value saved in state, so set it and apply before destroying; changing it sends nothing to the API. An import leaves it unset; adding it then is an in-place change that only records it. |
+| `delete_public_ip_action` | `string` | Optional | What destroy does with the VM's public IP. release and reserve are sent as public_ip_action for an automatically assigned public IP: release (the address goes with the VM) or reserve (it becomes a Reserved IP in the workspace, which keeps billing until you release it; needs delete_reserved_ip_billing_catalog). keep sends no IP choice (the delete has no body): the VM's IP is already a Reserved IP and stays reserved, or the VM has no automatically assigned public IP; the API refuses release and reserve for such a VM with 400, and refuses keep (no choice) for a VM with an automatically assigned public IP. A kept Reserved IP keeps billing until you release it from Reserved IPs. There is no default: the choice is yours, and destroy (or a change that replaces the VM) fails before calling the API while it is unset. Destroy uses the value saved in state, so set it and apply before destroying; changing it sends nothing to the API. An import leaves it unset; adding it then is an in-place change that only records it. |
 | `delete_reserved_ip_billing_catalog` | `string` | Optional | Billing catalog entry of the Reserved IP that delete_public_ip_action = "reserve" creates, as a JSON object with its sku_id, copied unchanged from the IBEE Billing catalog (the provider never makes up prices or SKUs). Sent as reserved_ip_billing_catalog on destroy; required with reserve and checked at plan time. The API decides whether it is valid. Changing it sends nothing to the API. |
 | `disk_gb` | `number` | Read-only |  |
 | `gpu_count` | `number` | Read-only |  |

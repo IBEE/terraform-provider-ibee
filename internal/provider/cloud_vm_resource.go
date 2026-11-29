@@ -117,7 +117,7 @@ func (r *cloudVmResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 		"billing_interval": schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.String{billingIntervalDefault(), billingIntervalReplace()}, Description: "Billing term: HOURLY (default for new VMs) or MONTHLY, a one-month commitment. Create copies the plan's billing_catalog and merges in the matching entry of its billing_options; the API checks the selection. Omitting it on an existing VM keeps the recorded term. No API operation changes the term, so changing it replaces the VM; the API refuses to delete or resize a committed VM (409 VM_COMMITTED) and deleting a VM does not cancel contractual charges."},
 		"cpu":              schema.Int64Attribute{Computed: true}, "ram_mb": schema.Int64Attribute{Computed: true}, "disk_gb": schema.Int64Attribute{Computed: true}, "gpu_count": schema.Int64Attribute{Computed: true}, "gpu_model": schema.StringAttribute{Computed: true},
 		"status": schema.StringAttribute{Computed: true}, "public_ip": schema.StringAttribute{Computed: true}, "private_ip": schema.StringAttribute{Computed: true},
-		"delete_public_ip_action":            schema.StringAttribute{Optional: true, Description: "What destroy does with the VM's automatically assigned public IP, sent as public_ip_action: release (the address goes with the VM) or reserve (it becomes a Reserved IP in the workspace, which keeps billing until you release it; needs delete_reserved_ip_billing_catalog). There is no default: the choice is yours, and destroy (or a change that replaces the VM) fails before calling the API while it is unset. Destroy uses the value saved in state, so set it and apply before destroying; changing it sends nothing to the API. An import leaves it unset; adding it then is an in-place change that only records it."},
+		"delete_public_ip_action":            schema.StringAttribute{Optional: true, Description: "What destroy does with the VM's public IP. release and reserve are sent as public_ip_action for an automatically assigned public IP: release (the address goes with the VM) or reserve (it becomes a Reserved IP in the workspace, which keeps billing until you release it; needs delete_reserved_ip_billing_catalog). keep sends no IP choice (the delete has no body): the VM's IP is already a Reserved IP and stays reserved, or the VM has no automatically assigned public IP; the API refuses release and reserve for such a VM with 400, and refuses keep (no choice) for a VM with an automatically assigned public IP. A kept Reserved IP keeps billing until you release it from Reserved IPs. There is no default: the choice is yours, and destroy (or a change that replaces the VM) fails before calling the API while it is unset. Destroy uses the value saved in state, so set it and apply before destroying; changing it sends nothing to the API. An import leaves it unset; adding it then is an in-place change that only records it."},
 		"delete_reserved_ip_billing_catalog": schema.StringAttribute{Optional: true, Description: "Billing catalog entry of the Reserved IP that delete_public_ip_action = \"reserve\" creates, as a JSON object with its sku_id, copied unchanged from the IBEE Billing catalog (the provider never makes up prices or SKUs). Sent as reserved_ip_billing_catalog on destroy; required with reserve and checked at plan time. The API decides whether it is valid. Changing it sends nothing to the API."},
 		"ssh_key_ids":                        schema.SetAttribute{Optional: true, Computed: true, ElementType: types.StringType, PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown()}, Description: "Existing SSH key IDs, as the portal lists them. Changes are applied in place through the VM access operation (keys are added before others are removed)."},
 		"tags":                               schema.SetAttribute{Optional: true, Computed: true, ElementType: types.StringType, PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown(), setplanmodifier.RequiresReplace()}, Description: "VM tags. Changes replace the VM because the public API has no tag update operation."},
@@ -128,7 +128,11 @@ func (r *cloudVmResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 const defaultBillingInterval = "HOURLY"
 
 // missingPublicIPAction explains why a destroy stops before calling the API.
-const missingPublicIPAction = "Set delete_public_ip_action to \"release\" (the address goes with the VM) or \"reserve\" (it becomes a Reserved IP that keeps billing; also set delete_reserved_ip_billing_catalog), run terraform apply to record it, then destroy again. The provider has no default because the choice decides whether you keep a billable IP; nothing was sent to the API."
+const missingPublicIPAction = "Set delete_public_ip_action to \"release\" (the address goes with the VM), \"reserve\" (it becomes a Reserved IP that keeps billing; also set delete_reserved_ip_billing_catalog) or \"keep\" (send no IP choice: the VM's IP is already a Reserved IP and stays reserved), run terraform apply to record it, then destroy again. The provider has no default because the choice decides whether you keep a billable IP; nothing was sent to the API."
+
+// keepPublicIP is the delete_public_ip_action that sends no public_ip_action:
+// the contract's delete with no body, for a VM whose IP is already a Reserved IP.
+const keepPublicIP = "keep"
 
 // ValidateConfig checks, at plan time, that reserve comes with the Reserved
 // IP's billing catalog: the API requires reserved_ip_billing_catalog with it.
@@ -517,7 +521,12 @@ func (r *cloudVmResource) Delete(ctx context.Context, req resource.DeleteRequest
 		resp.Diagnostics.AddAttributeError(path.Root("delete_public_ip_action"), "Missing delete_public_ip_action", missingPublicIPAction)
 		return
 	}
-	body := map[string]any{"public_ip_action": action}
+	// keep: the VM's IP is already a Reserved IP (or it has none), so the
+	// delete carries no body, as the contract says; the address stays reserved.
+	var body any
+	if action != keepPublicIP {
+		body = map[string]any{"public_ip_action": action}
+	}
 	if catalog, err := recoveryCatalogBody(state.ReservedIPCatalog); err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("delete_reserved_ip_billing_catalog"), "Invalid delete_reserved_ip_billing_catalog", err.Error()+"; nothing was sent to the API.")
 		return
@@ -526,7 +535,7 @@ func (r *cloudVmResource) Delete(ctx context.Context, req resource.DeleteRequest
 			resp.Diagnostics.AddAttributeError(path.Root("delete_reserved_ip_billing_catalog"), "Missing delete_reserved_ip_billing_catalog", "delete_public_ip_action = \"reserve\" needs the Reserved IP's billing catalog: set delete_reserved_ip_billing_catalog and apply, then destroy again. Nothing was sent to the API.")
 			return
 		}
-		body["reserved_ip_billing_catalog"] = catalog
+		body.(map[string]any)["reserved_ip_billing_catalog"] = catalog
 	}
 	var accepted operationAccepted
 	err := r.client.doH(ctx, http.MethodDelete, r.route(state.ID.ValueString()), map[string]string{"X-Idempotency-Key": idempotencyKey()}, body, &accepted)

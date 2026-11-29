@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -730,8 +731,8 @@ func TestComputeVMDeleteWithoutChoiceFailsBeforeAPI(t *testing.T) {
 				if d.Summary() != tc.summary || !strings.Contains(d.Detail(), "apply") || !strings.Contains(d.Detail(), "othing was sent to the API") {
 					t.Fatalf("unclear diagnostic: %s / %s", d.Summary(), d.Detail())
 				}
-				if tc.action == "" && (!strings.Contains(d.Detail(), `"release"`) || !strings.Contains(d.Detail(), `"reserve"`)) {
-					t.Fatalf("the diagnostic must name both choices: %s", d.Detail())
+				if tc.action == "" && (!strings.Contains(d.Detail(), `"release"`) || !strings.Contains(d.Detail(), `"reserve"`) || !strings.Contains(d.Detail(), `"keep"`)) {
+					t.Fatalf("the diagnostic must name every choice: %s", d.Detail())
 				}
 			})
 		}
@@ -761,6 +762,59 @@ func TestComputeVMReleaseSendsNoReservedIPCatalog(t *testing.T) {
 	resp := resource.DeleteResponse{}
 	r.Delete(context.Background(), resource.DeleteRequest{State: computeState(t, r, state)}, &resp)
 	computeNoErrors(t, resp.Diagnostics)
+}
+
+// keep sends the VM delete with no body (no public_ip_action), as the contract
+// requires for a VM whose IP is already a Reserved IP; a configured Reserved IP
+// catalog is not sent with it. The API's answer is relayed.
+func TestComputeVMKeepSendsNoBody(t *testing.T) {
+	for _, kind := range []string{"cloud", "gpu"} {
+		for _, catalog := range []types.String{types.StringNull(), types.StringValue(`{"sku_id":"ip-sku"}`)} {
+			for _, refused := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/catalog=%t/refused=%t", kind, !catalog.IsNull(), refused), func(t *testing.T) {
+					deletes := 0
+					r := &cloudVmResource{vmType: kind}
+					r.client = computeTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+						switch req.Method + " " + req.URL.Path {
+						case "DELETE /compute/" + kind + "-vms/vm-1":
+							deletes++
+							raw, _ := io.ReadAll(req.Body)
+							if len(raw) != 0 || req.Header.Get("Content-Type") != "" || req.Header.Get("X-Idempotency-Key") == "" {
+								t.Errorf("keep must send the delete with no body: %q content-type=%q", raw, req.Header.Get("Content-Type"))
+							}
+							if refused {
+								w.WriteHeader(400)
+								computeJSON(w, map[string]any{"error": "bad_request", "message": "public_ip_action is required for a VM with an automatically assigned public IP"})
+								return
+							}
+							computeJSON(w, operationAccepted{OperationID: "op-1", VmID: "vm-1", Status: "accepted"})
+						case "GET /compute/operations/op-1":
+							computeJSON(w, map[string]any{"status": "succeeded"})
+						default:
+							t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
+							w.WriteHeader(500)
+						}
+					})
+					state := computeValidVMPlan()
+					state.ID, state.Cpu, state.RamMb, state.DiskGb, state.GpuCount = types.StringValue("vm-1"), types.Int64Value(4), types.Int64Value(8192), types.Int64Value(80), types.Int64Value(1)
+					state.GpuModel, state.Status, state.PublicIP, state.PrivateIP = types.StringValue("A100"), types.StringValue("running"), types.StringValue("192.0.2.1"), types.StringNull()
+					state.PublicIPAction, state.ReservedIPCatalog = types.StringValue("keep"), catalog
+					resp := resource.DeleteResponse{}
+					r.Delete(context.Background(), resource.DeleteRequest{State: computeState(t, r, state)}, &resp)
+					if deletes != 1 {
+						t.Fatalf("deletes=%d", deletes)
+					}
+					if !refused {
+						computeNoErrors(t, resp.Diagnostics)
+						return
+					}
+					if resp.Diagnostics.ErrorsCount() != 1 || !strings.Contains(resp.Diagnostics[0].Detail(), "HTTP 400") || !strings.Contains(resp.Diagnostics[0].Detail(), "automatically assigned public IP") {
+						t.Fatalf("the API answer must reach the caller unchanged: %v", resp.Diagnostics)
+					}
+				})
+			}
+		}
+	}
 }
 
 // delete_public_ip_action has no default: a configuration without it keeps a
@@ -810,6 +864,7 @@ func TestComputeVMValidateConfigReserveNeedsCatalog(t *testing.T) {
 			{"reserve with catalog", types.StringValue("reserve"), types.StringValue(`{"sku_id":"ip-sku"}`), ""},
 			{"reserve with unknown catalog", types.StringValue("reserve"), types.StringUnknown(), ""},
 			{"release", types.StringValue("release"), types.StringNull(), ""},
+			{"keep", types.StringValue("keep"), types.StringNull(), ""},
 			{"unset", types.StringNull(), types.StringNull(), ""},
 			{"unknown action", types.StringUnknown(), types.StringNull(), ""},
 			{"catalog not an object", types.StringValue("reserve"), types.StringValue(`["ip-sku"]`), "Invalid delete_reserved_ip_billing_catalog"},

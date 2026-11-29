@@ -14297,6 +14297,27 @@ components:
           description: Unique VM ID.
           type: string
           example: vm_abc123
+        site_id:
+          type: string
+          nullable: true
+          description: ID of the site the VM runs in, as in `GET /compute/sites`.
+        site_name:
+          type: string
+          nullable: true
+          description: Display name of that site.
+        plan_id:
+          type: string
+          nullable: true
+          description: ID of the compute plan the VM runs on, as in `GET /compute/plans`.
+            Changes after a resize.
+        plan_code:
+          type: string
+          nullable: true
+          description: Code of that plan, for example `PERFORMA-2-4-50`.
+        template_id:
+          type: string
+          nullable: true
+          description: OS template or image the VM was created from, as in `GET /compute/images`.
         name:
           description: Display name of the VM.
           type: string
@@ -14412,6 +14433,27 @@ components:
           description: Unique VM ID.
           type: string
           example: vm_gpu_456
+        site_id:
+          type: string
+          nullable: true
+          description: ID of the site the VM runs in, as in `GET /compute/sites`.
+        site_name:
+          type: string
+          nullable: true
+          description: Display name of that site.
+        plan_id:
+          type: string
+          nullable: true
+          description: ID of the compute plan the VM runs on, as in `GET /compute/plans`.
+            Changes after a resize.
+        plan_code:
+          type: string
+          nullable: true
+          description: Code of that plan, for example `PERFORMA-2-4-50`.
+        template_id:
+          type: string
+          nullable: true
+          description: OS template or image the VM was created from, as in `GET /compute/images`.
         name:
           description: Display name of the VM.
           type: string

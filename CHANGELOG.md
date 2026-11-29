@@ -30,17 +30,22 @@ Fixes from the customer-style run of 29 Nov 2026:
     import the first apply records them, with `plan_id` and `billing_interval`, without
     calling the API. It resizes only when the configured plan's `cpu`, `ram_mb` and
     `disk_gb` differ from the VM's.
-  - `delete_public_ip_action` keeps no default: the customer chooses `release` or
-    `reserve`. While it is unset, a destroy plan now fails with a diagnostic that says
-    to set it and apply, before anything is destroyed or sent (a replacement stops the
-    same way when the old VM is deleted). After an import it is unset; adding it is an
-    in-place change that only records it.
+  - `delete_public_ip_action` keeps no default: the customer chooses `release`,
+    `reserve` or `keep` (below). While it is unset, a destroy plan now fails with a
+    diagnostic that says to set it and apply, before anything is destroyed or sent (a
+    replacement stops the same way when the old VM is deleted). After an import it is
+    unset; adding it is an in-place change that only records it.
   - New `delete_reserved_ip_billing_catalog`: the Reserved IP's Billing catalog entry
     (a JSON object with its `sku_id`, copied unchanged), sent as
     `reserved_ip_billing_catalog` with `public_ip_action = reserve`, as the contract
     requires. `delete_public_ip_action = "reserve"` without it fails at plan time.
     Before this, `reserve` was sent without the catalog, which the contract says the
     API refuses with 400.
+  - New `delete_public_ip_action = "keep"`: sends no IP choice (the VM delete has no
+    body), as the contract requires for a VM whose IP is already a Reserved IP, for
+    which `release` and `reserve` are refused with 400. The address stays reserved and
+    keeps billing until it is released from Reserved IPs. The API refuses `keep` for a
+    VM that still has an automatically assigned public IP.
   - An unknown `ssh_key_ids` (not configured, not returned by the read) no longer sends
     an access operation.
 - `ibee_cloud_vm_volume_attachment`, `ibee_gpu_vm_volume_attachment`:
