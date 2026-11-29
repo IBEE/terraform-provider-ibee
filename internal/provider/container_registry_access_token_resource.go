@@ -8,9 +8,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -64,15 +62,15 @@ func (r *containerRegistryAccessTokenResource) Schema(_ context.Context, _ resou
 	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	keep := []planmodifier.String{stringplanmodifier.UseStateForUnknown()}
 	resp.Schema = schema.Schema{
-		Description: "A Container Registry access token: a docker login credential for registry.ibee.ai. The registry service decides what is allowed (it asks Billing at creation). Every input change replaces the token. The username and secret are returned once, at creation, and kept in state (secret is sensitive but not encrypted by the provider; use an encrypted state backend). Reads list the registry's tokens and never return the secret; imports leave it null. A revoked token, or one the list no longer shows, leaves state. Destroy revokes the token. Import with REGISTRY_ID/TOKEN_ID.",
+		Description: "A Container Registry access token: a docker login credential for registry.ibee.ai. The registry service decides what is allowed (it asks Billing at creation). Every change to a recorded input replaces the token; after an import, expires_in_days, description and registry_ids (which the API does not read back) are only recorded by the next apply. The username and secret are returned once, at creation, and kept in state (secret is sensitive but not encrypted by the provider; use an encrypted state backend). Reads list the registry's tokens and never return the secret; imports leave it null. A revoked token, or one the list no longer shows, leaves state. Destroy revokes the token. Import with REGISTRY_ID/TOKEN_ID.",
 		Attributes: map[string]schema.Attribute{
 			"id":              schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "Token ID."},
 			"registry_id":     schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "Registry the token is created for, such as ibee_container_registry.id."},
 			"name":            schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "Token name, unique among the organization's active tokens."},
 			"permission":      schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace(), stringplanmodifier.UseStateForUnknown()}, Description: "PULL or PULL_PUSH. The API default (PULL) applies when omitted."},
-			"expires_in_days": schema.Int64Attribute{Optional: true, PlanModifiers: []planmodifier.Int64{int64planmodifier.RequiresReplace()}, Description: "1 to 365, or -1 for a token that does not expire. The API default applies when omitted."},
-			"description":     schema.StringAttribute{Optional: true, PlanModifiers: replace, Description: "Description, sent at creation."},
-			"registry_ids":    schema.SetAttribute{Optional: true, ElementType: types.StringType, PlanModifiers: []planmodifier.Set{setplanmodifier.RequiresReplace()}, Description: "Other registries in the same workspace the token may also use, sent at creation. The registry_id registry is always included."},
+			"expires_in_days": schema.Int64Attribute{Optional: true, PlanModifiers: []planmodifier.Int64{recordedOrReplaceInt64()}, Description: "1 to 365, or -1 for a token that does not expire. The API default applies when omitted. Sent at creation; the API does not read it back, so after an import the next apply only records it."},
+			"description":     schema.StringAttribute{Optional: true, PlanModifiers: []planmodifier.String{recordedOrReplace()}, Description: "Description, sent at creation. After an import the next apply only records it."},
+			"registry_ids":    schema.SetAttribute{Optional: true, ElementType: types.StringType, PlanModifiers: []planmodifier.Set{recordedOrReplaceSet()}, Description: "Other registries in the same workspace the token may also use, sent at creation. The registry_id registry is always included. After an import the next apply only records it."},
 			"username":        schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "Docker login username. It contains `$`, so quote it in shells."},
 			"secret":          schema.StringAttribute{Computed: true, Sensitive: true, PlanModifiers: keep, Description: "Docker login password, returned once at creation and stored in state. Null after import."},
 			"expires_at":      schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "Expiry time the API reports, or null for a token that does not expire."},
@@ -168,8 +166,18 @@ func (r *containerRegistryAccessTokenResource) Read(ctx context.Context, req res
 	resp.State.RemoveResource(ctx)
 }
 
-func (r *containerRegistryAccessTokenResource) Update(_ context.Context, _ resource.UpdateRequest, resp *resource.UpdateResponse) {
-	resp.Diagnostics.AddError("Access token changes require replacement", "Every input replaces the token; the API cannot update tokens in place.")
+// Update only records create-time inputs first set after an import: every
+// change to a recorded input replaces the token, and the API has no token
+// update, so nothing is sent.
+func (r *containerRegistryAccessTokenResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, state containerRegistryAccessTokenModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	state.ExpiresInDays, state.Description, state.RegistryIDs = plan.ExpiresInDays, plan.Description, plan.RegistryIDs
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
 func (r *containerRegistryAccessTokenResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

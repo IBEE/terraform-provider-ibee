@@ -194,7 +194,12 @@ func TestComputeRecoveryCatalogContractLifecycle(t *testing.T) {
 						}
 						computeJSON(w, map[string]any{"id": "vm-1", "site_id": "site", "data_volumes": volumes})
 					case req.URL.Path == "/block-storage/volumes/vol-1":
-						computeJSON(w, map[string]any{"id": "vol-1", "site_id": "site", "metadata": map[string]any{"billing_catalog": catalog}})
+						// The attachment is read from the volume's attachments (the VM read has no data_volumes).
+						attachments := []any{}
+						if attached {
+							attachments = append(attachments, map[string]any{"attachment_id": "att-1", "vm_id": "vm-1", "mode": "single-writer", "guest_device": "/dev/vdb"})
+						}
+						computeJSON(w, map[string]any{"id": "vol-1", "site_id": "site", "attachments": attachments, "metadata": map[string]any{"billing_catalog": catalog}})
 					case req.URL.Path == vmPath+"/snapshots" || req.URL.Path == vmPath+"/backups/enable" || req.URL.Path == vmPath+"/actions/attach-volume":
 						if !computeFixtureCatalog(w, body, product, catalog["sku_code"].(string)) {
 							t.Error("invalid purchase payload")

@@ -42,13 +42,14 @@ type vpcSubnetModel struct {
 }
 
 type subnetAPI struct {
-	SubnetID string   `json:"subnet_id"`
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Cidr     string   `json:"cidr"`
-	Status   string   `json:"status"`
-	DNS      []string `json:"dns"`
-	Gateway  string   `json:"gateway"`
+	SubnetID  string   `json:"subnet_id"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Cidr      string   `json:"cidr"`
+	Status    string   `json:"status"`
+	DNS       []string `json:"dns"`
+	Gateway   string   `json:"gateway"`
+	CreatedAt string   `json:"created_at"`
 }
 
 func (s *subnetAPI) identifier() string {

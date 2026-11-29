@@ -1,6 +1,83 @@
 # Changelog
 
-## 0.11.0 (unreleased)
+## 0.12.0
+
+Moves the provider to public API contract 0.15.0.
+
+- Every delete now answers with a body (`deletion`: `deleted`, or `deleting` while it
+  continues in the background). The provider already treated any `2xx` as success, so
+  destroys behave as before.
+- `ibee_container_registry`: create, update and destroy stop waiting when the API
+  reports `reconciliation_status` `FAILED` for a pending change. The registry keeps its
+  previous settings and will not converge on its own, so the apply fails with the reason
+  instead of waiting out the timeout. Retry with `ibee registries retry` (or
+  `POST .../reconcile`) or apply again.
+
+Fixes from the customer-style run of 29 Nov 2026:
+
+- Provider: the token falls back to `IBEE_API_TOKEN` (the variable the SDKs and CLI
+  read) when `token` and `IBEE_TOKEN` are not set. `IBEE_TOKEN` still wins.
+- API errors: a validation answer (`422`) now lists its field errors from `detail[]`
+  as `field: message` (for example `port_start: Input should be less than or equal to
+  65535`), up to 20. The echoed input values are left out because they can hold secrets.
+- `ibee_cloud_vm`, `ibee_gpu_vm`:
+  - A `plan_id` change no longer ends in "Provider produced inconsistent result after
+    apply" followed by `409 Requested values match current VM resources` on every later
+    apply: the VM read has no `plan_id`, so the provider records the planned plan once
+    the resize succeeds.
+  - Import no longer plans a replacement. `site_id` and `template_id` (which the VM
+    read does not return) replace the VM only when a recorded value changes; after an
+    import the first apply records them, with `plan_id` and `billing_interval`, without
+    calling the API. It resizes only when the configured plan's `cpu`, `ram_mb` and
+    `disk_gb` differ from the VM's.
+  - `delete_public_ip_action` keeps no default: the customer chooses `release`,
+    `reserve` or `keep` (below). While it is unset, a destroy plan now fails with a
+    diagnostic that says to set it and apply, before anything is destroyed or sent (a
+    replacement stops the same way when the old VM is deleted). After an import it is
+    unset; adding it is an in-place change that only records it.
+  - New `delete_reserved_ip_billing_catalog`: the Reserved IP's Billing catalog entry
+    (a JSON object with its `sku_id`, copied unchanged), sent as
+    `reserved_ip_billing_catalog` with `public_ip_action = reserve`, as the contract
+    requires. `delete_public_ip_action = "reserve"` without it fails at plan time.
+    Before this, `reserve` was sent without the catalog, which the contract says the
+    API refuses with 400.
+  - New `delete_public_ip_action = "keep"`: sends no IP choice (the VM delete has no
+    body), as the contract requires for a VM whose IP is already a Reserved IP, for
+    which `release` and `reserve` are refused with 400. The address stays reserved and
+    keeps billing until it is released from Reserved IPs. The API refuses `keep` for a
+    VM that still has an automatically assigned public IP.
+  - An unknown `ssh_key_ids` (not configured, not returned by the read) no longer sends
+    an access operation.
+- `ibee_cloud_vm_volume_attachment`, `ibee_gpu_vm_volume_attachment`:
+  - Read the attachment from `GET /block-storage/volumes/{volume_id}` (`attachments[]`
+    entry for `vm_id`; `guest_device` and `mode` from it, `billing_catalog` from the
+    volume's metadata). The VM read has no `data_volumes`, so attach, plan, import and
+    destroy failed with "the VM read has no data_volumes".
+  - `confirm_unmounted` defaults to `false` and is sent with the detach only when `true`.
+    The API refuses to detach from a running VM (`409`) without it: unmount the
+    filesystem in the guest, set `confirm_unmounted = true` and apply, then destroy, or
+    stop the VM first. Existing state without a value plans a one-time in-place change
+    that only records `false`.
+- `ibee_bucket`: a bucket with object lock whose retention `ibee_bucket_object_lock`
+  manages no longer plans an update with identical before and after values on every
+  run.
+- `ibee_bucket_object_lock`: the documentation now says that destroy is refused by the
+  API (`400 Retention rule is required`) and the retention stays; use
+  `terraform state rm` to stop managing it.
+- `ibee_cdn_distribution`: import records the bucket name the API reports
+  (`bucket_name`) as `origin_id`, so a configuration that names the bucket plans no
+  replacement. Switching `origin_id` between the bucket name and the
+  `canonical_origin_id` of the same origin is recorded in place without a request.
+- `ibee_container_registry_access_token`: after an import, `expires_in_days`,
+  `description` and `registry_ids` (not returned by the API) are recorded by the next
+  apply instead of replacing the token; changing a recorded value still replaces it.
+- `ibee_vpc`: import fills `default_subnet_id` from the VPC's `subnets[]` (the earliest
+  created subnet, since the API marks none as default).
+- `ibee_cloud_vm_backup_policy`, `ibee_gpu_vm_backup_policy`: the update that records
+  `billing_catalog` after an import (the policy read does not return it) sends no
+  `PATCH`.
+
+## 0.11.0
 
 Moves the provider to public API contract 0.14.3.
 

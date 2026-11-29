@@ -230,9 +230,13 @@ func (r *vmBackupPolicyResource) Update(ctx context.Context, req resource.Update
 			delete(body, key)
 		}
 	}
-	if err := r.client.do(ctx, http.MethodPatch, r.route(m.VmID.ValueString(), "policy"), body, nil); err != nil {
-		resp.Diagnostics.AddError("Failed to update backup policy", err.Error())
-		return
+	// A plan that only records billing_catalog (first set after an import; the
+	// policy read does not return it) has nothing to send.
+	if len(body) > 0 {
+		if err := r.client.do(ctx, http.MethodPatch, r.route(m.VmID.ValueString(), "policy"), body, nil); err != nil {
+			resp.Diagnostics.AddError("Failed to update backup policy", err.Error())
+			return
+		}
 	}
 	if _, err := r.refresh(ctx, &m); err != nil {
 		resp.Diagnostics.AddError("Failed to refresh backup policy", err.Error())

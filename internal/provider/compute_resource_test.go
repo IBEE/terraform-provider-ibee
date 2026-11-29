@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
@@ -299,7 +300,8 @@ func TestComputeVMImportHydratesAndDetectsDrift(t *testing.T) {
 	computeNoErrors(t, resp.Diagnostics)
 	var got cloudVmModel
 	computeNoErrors(t, resp.State.Get(context.Background(), &got))
-	if got.Name.ValueString() != "portal-change" || got.PlanID.ValueString() != "resized-plan" || got.Cpu.ValueInt64() != 8 || got.SSHKeyIDs.IsNull() || !got.PublicIPAction.IsNull() {
+	// An import leaves the destroy choice unset: the customer makes it.
+	if got.Name.ValueString() != "portal-change" || got.PlanID.ValueString() != "resized-plan" || got.Cpu.ValueInt64() != 8 || got.SSHKeyIDs.IsNull() || !got.PublicIPAction.IsNull() || !got.ReservedIPCatalog.IsNull() {
 		t.Fatal(got)
 	}
 }
@@ -415,50 +417,110 @@ func TestComputeBackupDestroyDisablesWithoutDeletingRecoveryPoints(t *testing.T)
 	}
 }
 
+// The attachment is read from GET /block-storage/volumes/{id} attachments[]
+// (the VM read has no data_volumes). A volume read without the list is an
+// error, not a missing attachment; an entry for another VM is not this one.
 func TestComputeAttachmentProjectionRequired(t *testing.T) {
-	for _, expose := range []bool{false, true} {
-		t.Run(fmt.Sprint(expose), func(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		attachments any
+		found, fail bool
+	}{
+		{"no list", nil, false, true},
+		{"empty", []any{}, false, false},
+		{"other vm", []any{map[string]any{"vm_id": "vm-2", "mode": "single-writer"}}, false, false},
+		{"this vm", []any{map[string]any{"vm_id": "vm-2"}, map[string]any{"vm_id": "vm-1", "mode": "single-writer", "guest_device": "/dev/vdc"}}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			r := &vmVolumeAttachmentResource{vmType: "cloud"}
 			r.client = computeTestClient(t, func(w http.ResponseWriter, req *http.Request) {
-				vm := map[string]any{"id": "vm-1"}
-				if expose {
-					vm["data_volumes"] = []any{}
+				if req.Method != "GET" || req.URL.Path != "/block-storage/volumes/v" {
+					t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
 				}
-				computeJSON(w, vm)
+				volume := map[string]any{"id": "v"}
+				if tc.attachments != nil {
+					volume["attachments"] = tc.attachments
+				}
+				computeJSON(w, volume)
 			})
-			m := vmVolumeAttachmentModel{VmID: types.StringValue("vm-1"), VolumeID: types.StringValue("v")}
+			m := vmVolumeAttachmentModel{VmID: types.StringValue("vm-1"), VolumeID: types.StringValue("v"), Mode: types.StringUnknown(), BillingCatalog: types.StringUnknown()}
 			found, err := r.refresh(context.Background(), &m)
-			if found {
-				t.Fatal("no attachment")
+			if found != tc.found || (err != nil) != tc.fail {
+				t.Fatalf("found=%v err=%v", found, err)
 			}
-			if expose && err != nil {
-				t.Fatal(err)
-			}
-			if !expose && err == nil {
-				t.Fatal("missing projection must not be interpreted as missing attachment")
+			if tc.found && (m.GuestDevice.ValueString() != "/dev/vdc" || m.Mode.ValueString() != "single-writer" || m.ID.ValueString() != "vm-1/v") {
+				t.Fatalf("attachment not hydrated: %+v", m)
 			}
 		})
 	}
 }
 func TestComputeAttachmentImportAndUnmountPolicy(t *testing.T) {
-	r := &vmVolumeAttachmentResource{vmType: "cloud"}
-	r.client = computeTestClient(t, func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == "/block-storage/volumes/vol-1" {
-			computeJSON(w, map[string]any{"id": "vol-1"}) // Legacy catalog omission remains importable.
-			return
-		}
-		computeJSON(w, map[string]any{"_id": "vm-1", "data_volumes": []any{map[string]any{"volume_id": "vol-1", "mode": "single-writer", "guest_device": "/dev/vdb"}}})
-	})
-	imp := resource.ImportStateResponse{State: computeState(t, r, nil)}
-	r.ImportState(context.Background(), resource.ImportStateRequest{ID: "vm-1/vol-1"}, &imp)
-	computeNoErrors(t, imp.Diagnostics)
-	resp := resource.ReadResponse{State: imp.State}
-	r.Read(context.Background(), resource.ReadRequest{State: imp.State}, &resp)
-	computeNoErrors(t, resp.Diagnostics)
-	var got vmVolumeAttachmentModel
-	computeNoErrors(t, resp.State.Get(context.Background(), &got))
-	if got.Mode.ValueString() != "single-writer" || got.ConfirmUnmounted.ValueBool() || got.GuestDevice.ValueString() != "/dev/vdb" {
-		t.Fatal(got)
+	for _, kind := range []string{"cloud", "gpu"} {
+		t.Run(kind, func(t *testing.T) {
+			r := &vmVolumeAttachmentResource{vmType: kind}
+			r.client = computeTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != "GET" || req.URL.Path != "/block-storage/volumes/vol-1" {
+					t.Errorf("import must only read the volume: %s %s", req.Method, req.URL.Path)
+				}
+				// Field names as the live API answers them.
+				computeJSON(w, map[string]any{"id": "vol-1", "attachments": []any{map[string]any{"attachment_id": "att-1", "mode": "single-writer", "attached_at": "2026-11-29T13:45:11Z", "vm_id": "vm-1", "vm_name": "vm", "device": "vdb", "device_name": "vdb", "guest_device": "/dev/vdb"}}, "metadata": map[string]any{"billing_catalog": map[string]any{"sku_code": "BLOCKSTO-NVME", "sku_id": "1"}}})
+			})
+			imp := resource.ImportStateResponse{State: computeState(t, r, nil)}
+			r.ImportState(context.Background(), resource.ImportStateRequest{ID: "vm-1/vol-1"}, &imp)
+			computeNoErrors(t, imp.Diagnostics)
+			resp := resource.ReadResponse{State: imp.State}
+			r.Read(context.Background(), resource.ReadRequest{State: imp.State}, &resp)
+			computeNoErrors(t, resp.Diagnostics)
+			var got vmVolumeAttachmentModel
+			computeNoErrors(t, resp.State.Get(context.Background(), &got))
+			// confirm_unmounted starts at its default (false) so a configuration without it plans no change.
+			if got.Mode.ValueString() != "single-writer" || got.ConfirmUnmounted.IsNull() || got.ConfirmUnmounted.ValueBool() || got.GuestDevice.ValueString() != "/dev/vdb" || !recoveryCatalogEqual(got.BillingCatalog, types.StringValue(`{"sku_code":"BLOCKSTO-NVME","sku_id":"1"}`)) {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+// Destroy sends confirm_unmounted only when it is true; the API answers 409 for
+// a running VM otherwise, and the provider relays that answer.
+func TestComputeAttachmentDetachConfirmUnmounted(t *testing.T) {
+	for _, confirm := range []types.Bool{types.BoolNull(), types.BoolValue(false), types.BoolValue(true)} {
+		t.Run(confirm.String(), func(t *testing.T) {
+			var body map[string]any
+			r := &vmVolumeAttachmentResource{vmType: "cloud"}
+			r.client = computeTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+				switch req.Method + " " + req.URL.Path {
+				case "POST /compute/cloud-vms/vm-1/actions/detach-volume":
+					body = decodeBody(t, req)
+					if body["confirm_unmounted"] != true {
+						w.WriteHeader(http.StatusConflict)
+						computeJSON(w, map[string]any{"error": "conflict", "message": "Stop the VM first, or confirm the data volume is unmounted with confirm_unmounted=true"})
+						return
+					}
+					computeJSON(w, operationAccepted{OperationID: "op-1"})
+				case "GET /compute/operations/op-1":
+					computeJSON(w, map[string]any{"status": "succeeded"})
+				default:
+					t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
+				}
+			})
+			state := vmVolumeAttachmentModel{ID: types.StringValue("vm-1/vol-1"), VmID: types.StringValue("vm-1"), VolumeID: types.StringValue("vol-1"), Mode: types.StringValue("single-writer"), ConfirmUnmounted: confirm, GuestDevice: types.StringNull(), MountInstructions: types.StringNull(), BillingCatalog: types.StringNull()}
+			resp := resource.DeleteResponse{}
+			r.Delete(context.Background(), resource.DeleteRequest{State: computeState(t, r, state)}, &resp)
+			if confirm.ValueBool() {
+				computeNoErrors(t, resp.Diagnostics)
+				if body["volume_id"] != "vol-1" || body["confirm_unmounted"] != true {
+					t.Fatalf("detach body %v", body)
+				}
+				return
+			}
+			if _, sent := body["confirm_unmounted"]; sent {
+				t.Fatalf("confirm_unmounted sent without the customer setting it: %v", body)
+			}
+			if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics[0].Detail(), "HTTP 409") || !strings.Contains(resp.Diagnostics[0].Detail(), "confirm_unmounted=true") {
+				t.Fatalf("the API's 409 must reach the caller: %v", resp.Diagnostics)
+			}
+		})
 	}
 }
 
@@ -466,7 +528,7 @@ func TestComputeVMChangesWithAnOperationUpdateInPlace(t *testing.T) {
 	r := &cloudVmResource{vmType: "cloud"}
 	var schema resource.SchemaResponse
 	r.Schema(context.Background(), resource.SchemaRequest{}, &schema)
-	for name, wantReplace := range map[string]bool{"plan_id": false, "ssh_key_ids": false, "tags": true, "name": true, "template_id": true} {
+	for name, wantReplace := range map[string]bool{"plan_id": false, "ssh_key_ids": false, "tags": true, "name": true, "template_id": true, "site_id": true, "os_type": true} {
 		description := ""
 		switch attribute := schema.Schema.Attributes[name].(type) {
 		case rschema.StringAttribute:
@@ -478,7 +540,8 @@ func TestComputeVMChangesWithAnOperationUpdateInPlace(t *testing.T) {
 				description += m.Description(context.Background())
 			}
 		}
-		if strings.Contains(description, "destroy and recreate") != wantReplace {
+		replaces := strings.Contains(description, "destroy and recreate") || strings.Contains(description, "replaces the resource")
+		if replaces != wantReplace {
 			t.Errorf("%s: requires replace=%v, want %v (%q)", name, !wantReplace, wantReplace, description)
 		}
 	}
@@ -609,9 +672,10 @@ func TestComputeVMDeleteWaitsForOperation(t *testing.T) {
 			r.client = computeTestClient(t, func(w http.ResponseWriter, req *http.Request) {
 				switch req.Method + " " + req.URL.Path {
 				case "DELETE /compute/" + kind + "-vms/vm-1":
-					var b map[string]any
-					_ = json.NewDecoder(req.Body).Decode(&b)
-					if b["public_ip_action"] != "reserve" || req.Header.Get("X-Idempotency-Key") == "" {
+					b := decodeBody(t, req)
+					catalog, _ := b["reserved_ip_billing_catalog"].(map[string]any)
+					// The catalog is sent unchanged; a large numeric sku_id keeps its digits.
+					if b["public_ip_action"] != "reserve" || fmt.Sprint(catalog["sku_id"]) != "12345678901234567890" || catalog["sku_code"] != "RESERVED-IP" || req.Header.Get("X-Idempotency-Key") == "" {
 						t.Error("unexpected delete request", b)
 					}
 					computeJSON(w, operationAccepted{VmID: "vm-1", OperationID: "op-delete", Status: "accepted"})
@@ -626,6 +690,7 @@ func TestComputeVMDeleteWaitsForOperation(t *testing.T) {
 			state := computeValidVMPlan()
 			state.ID, state.Cpu, state.RamMb, state.DiskGb, state.GpuCount = types.StringValue("vm-1"), types.Int64Value(4), types.Int64Value(8192), types.Int64Value(80), types.Int64Value(1)
 			state.GpuModel, state.Status, state.PublicIP, state.PrivateIP, state.PublicIPAction = types.StringValue("A100"), types.StringValue("running"), types.StringNull(), types.StringNull(), types.StringValue("reserve")
+			state.ReservedIPCatalog = types.StringValue(`{"sku_id":12345678901234567890,"sku_code":"RESERVED-IP"}`)
 			resp := resource.DeleteResponse{}
 			r.Delete(context.Background(), resource.DeleteRequest{State: computeState(t, r, state)}, &resp)
 			computeNoErrors(t, resp.Diagnostics)
@@ -636,53 +701,133 @@ func TestComputeVMDeleteWaitsForOperation(t *testing.T) {
 	}
 }
 
-// Without delete_public_ip_action the provider sends no public_ip_action (no
-// default of its own) and relays the API's answer, here the 400 the API gives
-// for a VM with an automatically assigned public IP.
-func TestComputeVMDeleteWithoutPublicIPActionRelaysTheAPIAnswer(t *testing.T) {
+// Without delete_public_ip_action destroy stops before any request with a
+// diagnostic that says what to set: the provider has no default, because the
+// choice decides whether the customer keeps a billable IP. A reserve without
+// the Reserved IP's billing catalog stops the same way.
+func TestComputeVMDeleteWithoutChoiceFailsBeforeAPI(t *testing.T) {
 	for _, kind := range []string{"cloud", "gpu"} {
-		t.Run(kind, func(t *testing.T) {
-			deletes := 0
-			r := &cloudVmResource{vmType: kind}
-			r.client = computeTestClient(t, func(w http.ResponseWriter, req *http.Request) {
-				switch req.Method + " " + req.URL.Path {
-				case "DELETE /compute/" + kind + "-vms/vm-1":
-					deletes++
-					raw, _ := io.ReadAll(req.Body)
-					if len(raw) != 0 || req.Header.Get("Content-Type") != "" || req.Header.Get("X-Idempotency-Key") == "" {
-						t.Errorf("delete without a configured action must send no body: %q", raw)
-					}
-					w.WriteHeader(400)
-					computeJSON(w, map[string]any{"error": "public_ip_action_required", "message": "public_ip_action is required for a VM with an automatically assigned public IP"})
-				default:
-					t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
+		for _, tc := range []struct {
+			name, action, summary string
+		}{{"unset", "", "Missing delete_public_ip_action"}, {"reserve without catalog", "reserve", "Missing delete_reserved_ip_billing_catalog"}} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				r := &cloudVmResource{vmType: kind}
+				r.client = computeTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+					t.Errorf("no request may be sent: %s %s", req.Method, req.URL.Path)
 					w.WriteHeader(500)
+				})
+				state := computeValidVMPlan()
+				state.ID, state.Cpu, state.RamMb, state.DiskGb, state.GpuCount = types.StringValue("vm-1"), types.Int64Value(4), types.Int64Value(8192), types.Int64Value(80), types.Int64Value(1)
+				state.GpuModel, state.Status, state.PublicIP, state.PrivateIP, state.PublicIPAction = types.StringValue("A100"), types.StringValue("running"), types.StringValue("192.0.2.1"), types.StringNull(), types.StringNull()
+				if tc.action != "" {
+					state.PublicIPAction = types.StringValue(tc.action)
+				}
+				resp := resource.DeleteResponse{}
+				r.Delete(context.Background(), resource.DeleteRequest{State: computeState(t, r, state)}, &resp)
+				if resp.Diagnostics.ErrorsCount() != 1 {
+					t.Fatalf("diagnostics=%v", resp.Diagnostics)
+				}
+				d := resp.Diagnostics[0]
+				if d.Summary() != tc.summary || !strings.Contains(d.Detail(), "apply") || !strings.Contains(d.Detail(), "othing was sent to the API") {
+					t.Fatalf("unclear diagnostic: %s / %s", d.Summary(), d.Detail())
+				}
+				if tc.action == "" && (!strings.Contains(d.Detail(), `"release"`) || !strings.Contains(d.Detail(), `"reserve"`) || !strings.Contains(d.Detail(), `"keep"`)) {
+					t.Fatalf("the diagnostic must name every choice: %s", d.Detail())
 				}
 			})
-			state := computeValidVMPlan()
-			state.ID, state.Cpu, state.RamMb, state.DiskGb, state.GpuCount = types.StringValue("vm-1"), types.Int64Value(4), types.Int64Value(8192), types.Int64Value(80), types.Int64Value(1)
-			state.GpuModel, state.Status, state.PublicIP, state.PrivateIP, state.PublicIPAction = types.StringValue("A100"), types.StringValue("running"), types.StringValue("192.0.2.1"), types.StringNull(), types.StringNull()
-			resp := resource.DeleteResponse{}
-			r.Delete(context.Background(), resource.DeleteRequest{State: computeState(t, r, state)}, &resp)
-			if deletes != 1 || resp.Diagnostics.ErrorsCount() != 1 {
-				t.Fatalf("deletes=%d diagnostics=%v", deletes, resp.Diagnostics)
+		}
+	}
+}
+
+// release sends only public_ip_action; the Reserved IP catalog goes with reserve only.
+func TestComputeVMReleaseSendsNoReservedIPCatalog(t *testing.T) {
+	r := &cloudVmResource{vmType: "cloud"}
+	r.client = computeTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.Method + " " + req.URL.Path {
+		case "DELETE /compute/cloud-vms/vm-1":
+			if b := decodeBody(t, req); len(b) != 1 || b["public_ip_action"] != "release" {
+				t.Errorf("release body %v", b)
 			}
-			if d := resp.Diagnostics[0]; d.Summary() != "Failed to delete VM" || !strings.Contains(d.Detail(), "HTTP 400 public_ip_action_required") || !strings.Contains(d.Detail(), "automatically assigned public IP") {
-				t.Fatalf("the API answer must reach the caller unchanged: %s / %s", d.Summary(), d.Detail())
+			computeJSON(w, operationAccepted{OperationID: "op-1"})
+		case "GET /compute/operations/op-1":
+			computeJSON(w, map[string]any{"status": "succeeded"})
+		default:
+			t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
+		}
+	})
+	state := computeValidVMPlan()
+	state.ID, state.Cpu, state.RamMb, state.DiskGb, state.GpuCount = types.StringValue("vm-1"), types.Int64Value(4), types.Int64Value(8192), types.Int64Value(80), types.Int64Value(1)
+	state.GpuModel, state.Status, state.PublicIP, state.PrivateIP = types.StringValue("A100"), types.StringValue("running"), types.StringNull(), types.StringNull()
+	state.ReservedIPCatalog = types.StringValue(`{"sku_id":"ip-sku"}`)
+	resp := resource.DeleteResponse{}
+	r.Delete(context.Background(), resource.DeleteRequest{State: computeState(t, r, state)}, &resp)
+	computeNoErrors(t, resp.Diagnostics)
+}
+
+// keep sends the VM delete with no body (no public_ip_action), as the contract
+// requires for a VM whose IP is already a Reserved IP; a configured Reserved IP
+// catalog is not sent with it. The API's answer is relayed.
+func TestComputeVMKeepSendsNoBody(t *testing.T) {
+	for _, kind := range []string{"cloud", "gpu"} {
+		for _, catalog := range []types.String{types.StringNull(), types.StringValue(`{"sku_id":"ip-sku"}`)} {
+			for _, refused := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/catalog=%t/refused=%t", kind, !catalog.IsNull(), refused), func(t *testing.T) {
+					deletes := 0
+					r := &cloudVmResource{vmType: kind}
+					r.client = computeTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+						switch req.Method + " " + req.URL.Path {
+						case "DELETE /compute/" + kind + "-vms/vm-1":
+							deletes++
+							raw, _ := io.ReadAll(req.Body)
+							if len(raw) != 0 || req.Header.Get("Content-Type") != "" || req.Header.Get("X-Idempotency-Key") == "" {
+								t.Errorf("keep must send the delete with no body: %q content-type=%q", raw, req.Header.Get("Content-Type"))
+							}
+							if refused {
+								w.WriteHeader(400)
+								computeJSON(w, map[string]any{"error": "bad_request", "message": "public_ip_action is required for a VM with an automatically assigned public IP"})
+								return
+							}
+							computeJSON(w, operationAccepted{OperationID: "op-1", VmID: "vm-1", Status: "accepted"})
+						case "GET /compute/operations/op-1":
+							computeJSON(w, map[string]any{"status": "succeeded"})
+						default:
+							t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
+							w.WriteHeader(500)
+						}
+					})
+					state := computeValidVMPlan()
+					state.ID, state.Cpu, state.RamMb, state.DiskGb, state.GpuCount = types.StringValue("vm-1"), types.Int64Value(4), types.Int64Value(8192), types.Int64Value(80), types.Int64Value(1)
+					state.GpuModel, state.Status, state.PublicIP, state.PrivateIP = types.StringValue("A100"), types.StringValue("running"), types.StringValue("192.0.2.1"), types.StringNull()
+					state.PublicIPAction, state.ReservedIPCatalog = types.StringValue("keep"), catalog
+					resp := resource.DeleteResponse{}
+					r.Delete(context.Background(), resource.DeleteRequest{State: computeState(t, r, state)}, &resp)
+					if deletes != 1 {
+						t.Fatalf("deletes=%d", deletes)
+					}
+					if !refused {
+						computeNoErrors(t, resp.Diagnostics)
+						return
+					}
+					if resp.Diagnostics.ErrorsCount() != 1 || !strings.Contains(resp.Diagnostics[0].Detail(), "HTTP 400") || !strings.Contains(resp.Diagnostics[0].Detail(), "automatically assigned public IP") {
+						t.Fatalf("the API answer must reach the caller unchanged: %v", resp.Diagnostics)
+					}
+				})
 			}
-		})
+		}
 	}
 }
 
 // delete_public_ip_action has no default: a configuration without it keeps a
-// null value through create and refresh.
+// null value through create, refresh and import.
 func TestComputeVMPublicIPActionHasNoDefault(t *testing.T) {
 	r := &cloudVmResource{vmType: "cloud"}
 	var sr resource.SchemaResponse
 	r.Schema(context.Background(), resource.SchemaRequest{}, &sr)
-	attribute := sr.Schema.Attributes["delete_public_ip_action"].(rschema.StringAttribute)
-	if attribute.Default != nil || attribute.Computed || !attribute.Optional {
-		t.Fatalf("delete_public_ip_action must be optional without a default: %+v", attribute)
+	for _, name := range []string{"delete_public_ip_action", "delete_reserved_ip_billing_catalog"} {
+		attribute := sr.Schema.Attributes[name].(rschema.StringAttribute)
+		if attribute.Default != nil || attribute.Computed || !attribute.Optional {
+			t.Fatalf("%s must be optional without a default: %+v", name, attribute)
+		}
 	}
 	r.client = computeTestClient(t, func(w http.ResponseWriter, req *http.Request) {
 		computeJSON(w, computeCanonicalVM("cloud"))
@@ -694,5 +839,80 @@ func TestComputeVMPublicIPActionHasNoDefault(t *testing.T) {
 	}
 	if !state.PublicIPAction.IsNull() {
 		t.Fatalf("refresh invented a public IP action: %v", state.PublicIPAction)
+	}
+	imp := resource.ImportStateResponse{State: computeState(t, r, nil)}
+	r.ImportState(context.Background(), resource.ImportStateRequest{ID: "vm-1"}, &imp)
+	var action types.String
+	computeNoErrors(t, imp.State.GetAttribute(context.Background(), path.Root("delete_public_ip_action"), &action))
+	if !action.IsNull() {
+		t.Fatalf("import invented a public IP action: %v", action)
+	}
+}
+
+// reserve needs the Reserved IP's billing catalog: checked at plan time.
+func TestComputeVMValidateConfigReserveNeedsCatalog(t *testing.T) {
+	for _, kind := range []string{"cloud", "gpu"} {
+		r := &cloudVmResource{vmType: kind}
+		var sr resource.SchemaResponse
+		r.Schema(context.Background(), resource.SchemaRequest{}, &sr)
+		for _, tc := range []struct {
+			name            string
+			action, catalog types.String
+			want            string
+		}{
+			{"reserve without catalog", types.StringValue("reserve"), types.StringNull(), "Missing delete_reserved_ip_billing_catalog"},
+			{"reserve with catalog", types.StringValue("reserve"), types.StringValue(`{"sku_id":"ip-sku"}`), ""},
+			{"reserve with unknown catalog", types.StringValue("reserve"), types.StringUnknown(), ""},
+			{"release", types.StringValue("release"), types.StringNull(), ""},
+			{"keep", types.StringValue("keep"), types.StringNull(), ""},
+			{"unset", types.StringNull(), types.StringNull(), ""},
+			{"unknown action", types.StringUnknown(), types.StringNull(), ""},
+			{"catalog not an object", types.StringValue("reserve"), types.StringValue(`["ip-sku"]`), "Invalid delete_reserved_ip_billing_catalog"},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				vm := computeValidVMPlan()
+				vm.PublicIPAction, vm.ReservedIPCatalog = tc.action, tc.catalog
+				st := computeState(t, r, vm)
+				resp := resource.ValidateConfigResponse{}
+				r.ValidateConfig(context.Background(), resource.ValidateConfigRequest{Config: tfsdk.Config{Schema: st.Schema, Raw: st.Raw}}, &resp)
+				if tc.want == "" {
+					computeNoErrors(t, resp.Diagnostics)
+					return
+				}
+				if resp.Diagnostics.ErrorsCount() != 1 || resp.Diagnostics[0].Summary() != tc.want {
+					t.Fatalf("diagnostics=%v", resp.Diagnostics)
+				}
+			})
+		}
+	}
+}
+
+// A destroy plan for a VM without a recorded choice fails at plan time, so
+// nothing (not even the VM's attachments) is destroyed first.
+func TestComputeVMDestroyPlanNeedsPublicIPAction(t *testing.T) {
+	r := &cloudVmResource{vmType: "gpu"}
+	for _, tc := range []struct {
+		name    string
+		action  types.String
+		destroy bool
+		fail    bool
+	}{{"destroy unset", types.StringNull(), true, true}, {"destroy release", types.StringValue("release"), true, false}, {"update unset", types.StringNull(), false, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			vm := liveVMState(4, 8192, 80)
+			vm.PublicIPAction = tc.action
+			st := computeState(t, r, vm)
+			plan := tfsdk.Plan{Schema: st.Schema, Raw: st.Raw}
+			if tc.destroy {
+				plan = computePlanState(t, r, nil)
+			}
+			resp := resource.ModifyPlanResponse{Plan: plan}
+			r.ModifyPlan(context.Background(), resource.ModifyPlanRequest{State: st, Plan: plan}, &resp)
+			if resp.Diagnostics.HasError() != tc.fail {
+				t.Fatalf("diagnostics=%v", resp.Diagnostics)
+			}
+			if tc.fail && !strings.Contains(resp.Diagnostics[0].Detail(), "terraform apply") {
+				t.Fatalf("unclear diagnostic: %s", resp.Diagnostics[0].Detail())
+			}
+		})
 	}
 }

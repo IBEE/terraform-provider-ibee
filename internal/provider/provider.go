@@ -41,7 +41,7 @@ func (p *ibeeProvider) Metadata(_ context.Context, _ provider.MetadataRequest, r
 func (p *ibeeProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{Description: "Manage IBEE infrastructure with Terraform.", Attributes: map[string]schema.Attribute{
 		"endpoint":          schema.StringAttribute{Optional: true, Description: "Public API base URL. Precedence: explicit value, IBEE_ENDPOINT, IBEE_BASE_URL, IBEE_ENV (dev/development uses https://api.ibee.co.in/v1; prod/production or unset uses https://api.ibee.ai/v1). HTTPS is required except for local test servers."},
-		"token":             schema.StringAttribute{Optional: true, Sensitive: true, Description: "IBEE API token. Falls back to IBEE_TOKEN. Prefer the environment variable to avoid saving a token in configuration."},
+		"token":             schema.StringAttribute{Optional: true, Sensitive: true, Description: "IBEE API token. Falls back to IBEE_TOKEN, then IBEE_API_TOKEN (the variable the IBEE SDKs and CLI read). Prefer an environment variable to avoid saving a token in configuration."},
 		"workspace_id":      schema.StringAttribute{Optional: true, Description: "Workspace identifier attached to every API request. Falls back to IBEE_WORKSPACE_ID."},
 		"organization_id":   schema.StringAttribute{Optional: true, DeprecationMessage: "organization_id is no longer used and will be removed in a future release.", Description: "Deprecated and unused."},
 		"request_timeout":   schema.StringAttribute{Optional: true, Description: "Timeout for each HTTP request, as a Go duration (for example 90s). Defaults to 90s."},
@@ -99,9 +99,13 @@ func configuredClient(cfg ibeeProviderModel) (*Client, diag.Diagnostics) {
 		}
 	}
 	token := resolvedValue(cfg.Token, "IBEE_TOKEN")
+	if token == "" && cfg.Token.IsNull() {
+		// The SDKs and CLI read IBEE_API_TOKEN; accept it so one variable serves every client.
+		token = strings.TrimSpace(os.Getenv("IBEE_API_TOKEN"))
+	}
 	workspace := resolvedValue(cfg.WorkspaceID, "IBEE_WORKSPACE_ID")
 	if token == "" {
-		diagnostics.AddError("Missing IBEE API token", "Set token or the IBEE_TOKEN environment variable.")
+		diagnostics.AddError("Missing IBEE API token", "Set token, or the IBEE_TOKEN or IBEE_API_TOKEN environment variable.")
 	}
 	if strings.ContainsAny(token, "\r\n") {
 		diagnostics.AddError("Invalid IBEE API token", "API tokens cannot contain line breaks.")
