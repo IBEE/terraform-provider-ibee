@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.0 (unreleased)
+## 0.12.0
 
 Moves the provider to public API contract 0.15.0.
 
