@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -87,7 +88,7 @@ func (r *vpcResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 			"auto_cidr":              schema.BoolAttribute{Optional: true, Computed: true, PlanModifiers: keepBool, Description: "Sent as auto_cidr with create."},
 			"create_default_subnet":  schema.BoolAttribute{Optional: true, Computed: true, PlanModifiers: keepBool, Description: "Sent as create_default_subnet with create."},
 			"default_subnet_cidr":    schema.StringAttribute{Optional: true, PlanModifiers: []planmodifier.String{createOnlyString()}, Description: "Sent as default_subnet_cidr with create."},
-			"default_subnet_id":      schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}, Description: "Subnet the create response returned, if any."},
+			"default_subnet_id":      schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}, Description: "Subnet created together with the VPC (create_default_subnet), as the create response returned it. After an import it is read from the VPC's subnets: the earliest created one, since the API marks none as default. Null for a VPC created with create_default_subnet = false."},
 			"default_nat_gateway_id": schema.StringAttribute{Computed: true, Description: "NAT gateway of the VPC, as the API reports it. Reference it in ibee_nat_port_forwarding_rule."},
 			"status":                 schema.StringAttribute{Computed: true},
 		},
@@ -144,9 +145,44 @@ func (out vpcAPI) apply(state *vpcResourceModel) {
 			*value = types.BoolNull()
 		}
 	}
+	// An imported VPC has no recorded default subnet: take the one the API
+	// created with the VPC, unless the VPC was created without one.
+	if !known(state.DefaultSubnetID) && !(known(state.CreateDefaultSubnet) && !state.CreateDefaultSubnet.ValueBool()) {
+		if id := out.defaultSubnetID(); id != "" {
+			state.DefaultSubnetID = types.StringValue(id)
+		}
+	}
 	if state.DefaultSubnetID.IsUnknown() {
 		state.DefaultSubnetID = types.StringNull()
 	}
+}
+
+// defaultSubnetID is the subnet created together with the VPC: the API marks
+// none as default, so it is the earliest created subnet (the first listed when
+// the times cannot be compared).
+func (out vpcAPI) defaultSubnetID() string {
+	best := -1
+	var bestAt time.Time
+	for i, subnet := range out.Subnets {
+		if subnet.identifier() == "" {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, subnet.CreatedAt)
+		if best == -1 {
+			best, bestAt = i, at
+			if err != nil {
+				bestAt = time.Time{}
+			}
+			continue
+		}
+		if err == nil && !bestAt.IsZero() && at.Before(bestAt) {
+			best, bestAt = i, at
+		}
+	}
+	if best == -1 {
+		return ""
+	}
+	return out.Subnets[best].identifier()
 }
 
 func (r *vpcResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {

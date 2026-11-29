@@ -21,6 +21,7 @@ var (
 	_ resource.Resource                = (*bucketResource)(nil)
 	_ resource.ResourceWithConfigure   = (*bucketResource)(nil)
 	_ resource.ResourceWithImportState = (*bucketResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*bucketResource)(nil)
 )
 
 type bucketResource struct{ client *Client }
@@ -167,6 +168,27 @@ func (r *bucketResource) refresh(ctx context.Context, state *bucketResourceModel
 	}
 	state.DefaultRetention = retention
 	return nil
+}
+
+// ModifyPlan keeps the recorded values when no setting changes. Terraform
+// proposes null for default_retention when it is not configured (for example
+// when ibee_bucket_object_lock manages the retention); that marked every read
+// value unknown, so a bucket with a retention rule planned an update with
+// identical before and after values on every run.
+func (r *bucketResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var plan, state bucketResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if plan.Name.Equal(state.Name) && plan.Region.Equal(state.Region) && plan.IsPublic.Equal(state.IsPublic) &&
+		plan.ObjectLockEnabled.Equal(state.ObjectLockEnabled) && plan.DefaultRetention.Equal(state.DefaultRetention) {
+		resp.Diagnostics.Append(resp.Plan.Set(ctx, &state)...)
+	}
 }
 
 func (r *bucketResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {

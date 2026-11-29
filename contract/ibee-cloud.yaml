@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: IBEE Solutions API
-  version: 0.15.0
+  version: 0.15.1
   description: 'Public API reference for IBEE Solutions.
 
 
@@ -15751,7 +15751,6 @@ components:
       - retention_days
       - full_backup_interval_days
       - incremental_enabled
-      - storage_backend
       - created_at
       - updated_at
       properties:
@@ -15809,7 +15808,9 @@ components:
           description: Whether runs between full backups capture only changes.
         storage_backend:
           type: string
-          description: Identifier of the storage backend that holds the captured data.
+          nullable: true
+          description: Identifier of the storage backend that holds the captured data,
+            when the service reports it.
         next_run_at:
           type: string
           format: date-time
@@ -16335,18 +16336,16 @@ components:
           description: Caller-chosen key that makes a retried request return the original
             operation instead of starting a new one.
     BlockVolumeAttachment:
-      description: An active attachment of a volume to a compute node and, when known,
-        the VM on it.
+      description: An active attachment of a volume to a VM.
       type: object
       required:
-      - node_name
       - mode
-      - device_path
       - attached_at
       properties:
-        node_name:
+        attachment_id:
           type: string
-          description: Compute node the volume is attached to.
+          nullable: true
+          description: Unique ID of this attachment.
         mode:
           type: string
           enum:
@@ -16355,9 +16354,18 @@ components:
           description: '- `single-writer`: only this node may write to the volume.
 
             - `multi-writer`: the volume may be attached to several nodes.'
-        device_path:
+        device:
           type: string
-          description: Device path on the node, for example `/dev/drbd1000`.
+          nullable: true
+          description: Device name the VM sees, for example `vdc`.
+        device_name:
+          type: string
+          nullable: true
+          description: Same as `device`; kept for older clients.
+        guest_device:
+          type: string
+          nullable: true
+          description: Device path inside the guest OS, for example `/dev/vdc`.
         vm_id:
           type: string
           nullable: true
@@ -16720,7 +16728,13 @@ components:
             - `custom`: a custom origin.'
         origin_id:
           type: string
-          description: Bucket name or custom origin ID.
+          description: The origin's ID. For a bucket origin this can be the bucket's
+            canonical ID rather than its name; `bucket_name` has the name.
+        bucket_name:
+          type: string
+          nullable: true
+          description: Name of the origin bucket when `origin_type` is `bucket`; null
+            for a custom origin.
         cache_policy:
           type: string
           description: 'Caching behaviour in effect.

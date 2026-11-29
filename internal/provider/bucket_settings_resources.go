@@ -43,7 +43,7 @@ func (r *bucketObjectLockResource) Metadata(_ context.Context, req resource.Meta
 
 func (r *bucketObjectLockResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "The default retention of a bucket created with object lock: new objects can't be deleted or overwritten until it ends. Create and update set it (PUT); destroy removes the default retention (objects already locked stay locked). The service decides what a bucket allows. Import with the bucket name.",
+		Description: "The default retention of a bucket created with object lock: new objects can't be deleted or overwritten until it ends. Create and update set it (PUT). Destroy asks the API to remove the default retention (PUT with no rule); the API currently refuses with 400 \"Retention rule is required\", so destroy fails and the retention stays on the bucket. To stop managing it without changing the bucket, run terraform state rm. Objects already locked stay locked either way. The service decides what a bucket allows. Import with the bucket name.",
 		Attributes: map[string]schema.Attribute{
 			"id":                  schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}, Description: "The bucket name."},
 			"bucket_name":         schema.StringAttribute{Required: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}, Description: "A bucket created with object lock."},

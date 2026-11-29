@@ -152,22 +152,40 @@ resource "ibee_cdn_domain" "test" {
 		t.Errorf("creation failed disabled/update-only/pending-domain semantics: %+v", f)
 	}
 	f.mu.Unlock()
-	// Imports discover the canonical ID, rather than reconstructing a former
-	// configuration alias. Align configuration before importing that resource.
-	bucketOriginID = "canonical-bucket-7"
-	config(false, "static-assets", "https://origin.fixture.example", "index.html")
-	for _, item := range []struct{ address, id string }{
+	// An import records the bucket name the API reports (bucket_name), so a
+	// configuration that names the bucket plans no change.
+	imports := []struct{ address, id string }{
 		{"ibee_cdn_distribution.custom", "custom-distribution"},
 		{"ibee_cdn_distribution.bucket", "bucket-distribution"},
 		{"ibee_cdn_website.test", "bucket-distribution"},
 		{"ibee_cdn_domain.test", "custom-distribution/cdn.fixture.example"},
-	} {
+	}
+	for _, item := range imports {
 		run(0, "state", "rm", item.address)
 		run(0, "import", "-input=false", "-no-color", item.address, item.id)
 	}
 	run(0, "plan", "-detailed-exitcode", "-input=false", "-no-color")
-	assertAttribute("ibee_cdn_distribution", "bucket", "origin_id", "canonical-bucket-7")
+	assertAttribute("ibee_cdn_distribution", "bucket", "origin_id", "existing-fixture-bucket")
 	assertAttribute("ibee_cdn_domain", "test", "cname_target", "custom-distribution.cdn.fixture.example")
+	// A configuration that names the canonical ID of the same origin records it
+	// in place: no replacement and no request to the API.
+	f.mu.Lock()
+	patches := f.patches
+	f.mu.Unlock()
+	bucketOriginID = "canonical-bucket-7"
+	config(false, "static-assets", "https://origin.fixture.example", "index.html")
+	alias := run(2, "plan", "-detailed-exitcode", "-input=false", "-no-color")
+	if strings.Contains(alias, "must be replaced") || !strings.Contains(alias, "ibee_cdn_distribution.bucket will be updated in-place") {
+		t.Fatalf("the canonical ID of the same origin must not replace the distribution:\n%s", alias)
+	}
+	run(0, "apply", "-auto-approve", "-input=false", "-no-color")
+	run(0, "plan", "-detailed-exitcode", "-input=false", "-no-color")
+	assertAttribute("ibee_cdn_distribution", "bucket", "origin_id", "canonical-bucket-7")
+	f.mu.Lock()
+	if f.patches != patches {
+		t.Errorf("recording the origin alias sent %d PATCH requests", f.patches-patches)
+	}
+	f.mu.Unlock()
 	config(true, "media", "https://new-origin.fixture.example/assets", "home.html")
 	run(0, "apply", "-auto-approve", "-input=false", "-no-color")
 	run(0, "plan", "-detailed-exitcode", "-input=false", "-no-color")
@@ -254,6 +272,7 @@ type cdnTerraformFixture struct {
 	mu                         sync.Mutex
 	allowed                    bool
 	admissions, disablePatches int
+	patches                    int
 	createSentEnabled          bool
 	distributions              map[string]map[string]any
 	origin, website, domain    map[string]any
@@ -386,6 +405,7 @@ func (f *cdnTerraformFixture) ServeHTTP(w http.ResponseWriter, req *http.Request
 			d["enabled"] = false
 		}
 		if req.Method == http.MethodPatch {
+			f.patches++
 			patch := body()
 			if !f.allowed && patch["enabled"] == true {
 				w.WriteHeader(http.StatusPaymentRequired)

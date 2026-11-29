@@ -49,6 +49,8 @@ type apiError struct {
 	billingReason         bool
 	hasDetails            bool
 	PublicOperationPaused bool
+	// FieldErrors are a validation answer's detail[] entries as "field: message".
+	FieldErrors []string
 }
 
 // Error relays the server's answer: status, code, reason, required scope,
@@ -75,6 +77,9 @@ func (e *apiError) Error() string {
 	}
 	if e.RequestID != "" {
 		message += " (request " + e.RequestID + ")"
+	}
+	if len(e.FieldErrors) > 0 && !(e.Message == "" || e.hasDetails) {
+		message += ". Field errors: " + strings.Join(e.FieldErrors, "; ")
 	}
 	return message
 }

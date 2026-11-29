@@ -32,7 +32,7 @@ resource "ibee_cdn_distribution" "assets" {
 | `enabled` | `bool` | Optional, Defaulted | Whether delivery is enabled. The create operation has no enabled field, so false is sent in a PATCH after create. |
 | `id` | `string` | Read-only |  |
 | `name` | `string` | Required |  |
-| `origin_id` | `string` | Required |  |
+| `origin_id` | `string` | Required | Bucket name (for a bucket origin) or custom origin ID. A change replaces the distribution; giving the bucket name or the canonical_origin_id of the same origin is not a change. An import records the bucket name the API reports. |
 | `origin_type` | `string` | Optional, Defaulted |  |
 | `status` | `string` | Read-only |  |
 

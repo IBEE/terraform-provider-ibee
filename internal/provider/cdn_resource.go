@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -19,7 +21,8 @@ func NewCDNDistributionResource() resource.Resource {
 	base := "/cdn/distributions"
 	r := &networkResource{name: "cdn_distribution", description: "An IBEE CDN distribution backed by a bucket or custom origin. Origin changes replace the distribution. Destroy deletes the distribution; it never deletes the origin." + networkBillingDescription,
 		attributes: map[string]schema.Attribute{
-			"id": networkIDAttribute(), "name": networkRequired(false), "origin_type": networkOptional(true), "origin_id": networkRequired(true), "cache_policy": networkOptional(false),
+			"id": networkIDAttribute(), "name": networkRequired(false), "origin_type": networkOptional(true), "cache_policy": networkOptional(false),
+			"origin_id":           schema.StringAttribute{Required: true, PlanModifiers: []planmodifier.String{cdnOriginReplace()}, Description: "Bucket name (for a bucket origin) or custom origin ID. A change replaces the distribution; giving the bucket name or the canonical_origin_id of the same origin is not a change. An import records the bucket name the API reports."},
 			"enabled":             schema.BoolAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()}, Description: "Whether delivery is enabled. The create operation has no enabled field, so false is sent in a PATCH after create."},
 			"canonical_origin_id": schema.StringAttribute{Computed: true, Description: "Canonical origin ID. For bucket origins, origin_id may be the bucket name; the API resolves it to this ID."},
 			"status":              schema.StringAttribute{Computed: true}, "default_domain": schema.StringAttribute{Computed: true}, "default_url": schema.StringAttribute{Computed: true},
@@ -35,14 +38,31 @@ func NewCDNDistributionResource() resource.Resource {
 			return nil, &apiError{Status: 404, Body: "distribution deleted"}
 		}
 		out["canonical_origin_id"] = out["origin_id"]
-		// Accept the API's explicit name-to-ID mapping without inventing it. An
-		// imported distribution has no configured alias and retains canonical ID.
-		if out["origin_type"] == "bucket" && v.str("origin_id") != "" && out["bucket_name"] == v.str("origin_id") {
-			out["origin_id"] = v.str("origin_id")
+		// Accept the API's explicit name-to-ID mapping without inventing it: the
+		// recorded bucket name stays when the API reports it as bucket_name, and
+		// an import (nothing recorded yet) records that bucket name.
+		if bucket, ok := out["bucket_name"].(string); ok && bucket != "" && out["origin_type"] == "bucket" {
+			if recorded := v.str("origin_id"); recorded == "" || recorded == bucket {
+				out["origin_id"] = bucket
+			}
 		}
 		return out, nil
 	}
 	return &cdnDistributionResource{r}
+}
+
+// cdnOriginReplace replaces the distribution when origin_id names another
+// origin. The bucket name and the canonical origin ID the API resolved it to
+// name the same origin, so switching between them only records the new value.
+func cdnOriginReplace() planmodifier.String {
+	return stringplanmodifier.RequiresReplaceIf(func(ctx context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+		if req.PlanValue.Equal(req.StateValue) {
+			return
+		}
+		var canonical types.String
+		req.State.GetAttribute(ctx, path.Root("canonical_origin_id"), &canonical)
+		resp.RequiresReplace = !(known(req.PlanValue) && known(canonical) && req.PlanValue.Equal(canonical))
+	}, "Changing to another origin replaces the distribution.", "Changing to another origin replaces the distribution.")
 }
 
 func (r *cdnDistributionResource) settle(ctx context.Context, v networkValues) error {
@@ -98,6 +118,23 @@ func (r *cdnDistributionResource) Create(ctx context.Context, req resource.Creat
 	resp.Diagnostics.Append(r.set(ctx, &resp.State, v)...)
 }
 func (r *cdnDistributionResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var planned, prior types.Object
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &planned)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// origin_id switched between the bucket name and the canonical ID of the
+	// same origin (cdnOriginReplace) is only recorded: nothing to send.
+	next, before := networkObject(planned), networkObject(prior)
+	if next["name"].Equal(before["name"]) && next["cache_policy"].Equal(before["cache_policy"]) && next["enabled"].Equal(before["enabled"]) {
+		if err := r.refresh(ctx, next, false); err != nil {
+			resp.Diagnostics.AddError("Failed to refresh cdn_distribution", err.Error())
+			return
+		}
+		resp.Diagnostics.Append(r.set(ctx, &resp.State, next)...)
+		return
+	}
 	r.networkResource.Update(ctx, req, resp)
 	if resp.Diagnostics.HasError() {
 		return

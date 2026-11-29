@@ -55,10 +55,12 @@ type blockVolumeAPI struct {
 	} `json:"metadata"`
 }
 type blockVolumeAttachmentAPI struct {
-	NodeName   string  `json:"node_name"`
-	VmID       *string `json:"vm_id"`
-	Mode       string  `json:"mode"`
-	DevicePath string  `json:"device_path"`
+	NodeName          string  `json:"node_name"`
+	VmID              *string `json:"vm_id"`
+	Mode              string  `json:"mode"`
+	DevicePath        string  `json:"device_path"`
+	GuestDevice       *string `json:"guest_device"`
+	MountInstructions *string `json:"mount_instructions"`
 }
 type blockVolumeOperationAPI struct {
 	ID        string `json:"id"`

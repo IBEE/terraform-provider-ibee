@@ -116,12 +116,12 @@ func TestVolumeAttachmentSendsSharedAccessConfirmed(t *testing.T) {
 			computeJSON(w, map[string]any{"operation_id": "op-1", "vm_id": "vm-1", "status": "accepted"})
 		case "GET /compute/operations/op-1":
 			computeJSON(w, map[string]any{"operation_id": "op-1", "status": "succeeded"})
-		case "GET /compute/cloud-vms/vm-1":
-			volumes := []any{}
+		case "GET /block-storage/volumes/vol-1":
+			attachments := []any{}
 			if attached {
-				volumes = append(volumes, map[string]any{"volume_id": "vol-1", "mode": "multi-writer"})
+				attachments = append(attachments, map[string]any{"vm_id": "vm-1", "mode": "multi-writer"})
 			}
-			computeJSON(w, map[string]any{"id": "vm-1", "data_volumes": volumes})
+			computeJSON(w, map[string]any{"id": "vol-1", "attachments": attachments})
 		default:
 			t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
 		}

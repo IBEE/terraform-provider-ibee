@@ -2,6 +2,7 @@ package provider
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode"
 )
@@ -74,7 +75,54 @@ func parseAPIError(status int, data []byte, requestID, token string) *apiError {
 	e.BillingSKUCode = field(envelope, "billing_sku_code")
 	e.AdmissionContextID = field(envelope, "admission_context_id")
 	e.hasDetails = message != "" && hasExtraFields(envelope)
+	e.FieldErrors = fieldErrors(envelope["detail"], redact)
 	return e
+}
+
+// maxFieldErrors bounds how many validation errors a diagnostic lists.
+const maxFieldErrors = 20
+
+// fieldErrors reads a validation answer's detail list (each {loc, msg, type})
+// as "field: message" lines. Only the location and the server's message are
+// shown: the echoed input is left out because it can hold a secret value.
+func fieldErrors(raw json.RawMessage, redact func(string) string) []string {
+	var items []struct {
+		Loc []any  `json:"loc"`
+		Msg string `json:"msg"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &items) != nil {
+		return nil
+	}
+	var out []string
+	for _, item := range items {
+		msg := serverMessage(redact(item.Msg))
+		if msg == "" {
+			continue
+		}
+		if len(out) == maxFieldErrors {
+			out = append(out, fmt.Sprintf("and %d more", len(items)-maxFieldErrors))
+			break
+		}
+		var parts []string
+		for i, segment := range item.Loc {
+			text := strings.TrimSpace(fmt.Sprint(segment))
+			if f, ok := segment.(float64); ok {
+				text = fmt.Sprintf("%d", int64(f))
+			}
+			// "body" only says the field is in the request body.
+			if i == 0 && text == "body" && len(item.Loc) > 1 {
+				continue
+			}
+			parts = append(parts, text)
+		}
+		field := safeErrorContext(serverMessage(redact(strings.Join(parts, "."))), 256)
+		if field == "" {
+			out = append(out, msg)
+			continue
+		}
+		out = append(out, field+": "+msg)
+	}
+	return out
 }
 
 // billingAnswer reports whether the server answered with a billing or

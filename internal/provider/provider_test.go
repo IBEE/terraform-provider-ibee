@@ -9,7 +9,7 @@ import (
 
 func providerTestConfig(t *testing.T) ibeeProviderModel {
 	t.Helper()
-	for _, key := range []string{"IBEE_ENDPOINT", "IBEE_BASE_URL", "IBEE_ENV", "IBEE_TOKEN", "IBEE_WORKSPACE_ID", "IBEE_ORGANIZATION_ID"} {
+	for _, key := range []string{"IBEE_ENDPOINT", "IBEE_BASE_URL", "IBEE_ENV", "IBEE_TOKEN", "IBEE_API_TOKEN", "IBEE_WORKSPACE_ID", "IBEE_ORGANIZATION_ID"} {
 		t.Setenv(key, "")
 	}
 	return ibeeProviderModel{Token: types.StringValue("test-token"), WorkspaceID: types.StringValue("workspace-1")}
@@ -69,5 +69,28 @@ func TestProviderRejectsInvalidConfiguration(t *testing.T) {
 				t.Fatalf("invalid configuration accepted: %v", diags)
 			}
 		})
+	}
+}
+
+func TestProviderTokenEnvironmentFallback(t *testing.T) {
+	cfg := providerTestConfig(t)
+	cfg.Token = types.StringNull()
+	t.Setenv("IBEE_API_TOKEN", "sdk-token")
+	client, diags := configuredClient(cfg)
+	if diags.HasError() || client.token != "sdk-token" {
+		t.Fatalf("IBEE_API_TOKEN fallback: %v", diags)
+	}
+	t.Setenv("IBEE_TOKEN", "terraform-token")
+	if client, diags = configuredClient(cfg); diags.HasError() || client.token != "terraform-token" {
+		t.Fatalf("IBEE_TOKEN must win over IBEE_API_TOKEN: %v", diags)
+	}
+	cfg.Token = types.StringValue("explicit-token")
+	if client, diags = configuredClient(cfg); diags.HasError() || client.token != "explicit-token" {
+		t.Fatalf("explicit token must win: %v", diags)
+	}
+	// An explicitly empty token is an error, not a reason to read the environment.
+	cfg.Token = types.StringValue(" ")
+	if _, diags = configuredClient(cfg); !diags.HasError() {
+		t.Fatal("explicitly empty token accepted")
 	}
 }

@@ -30,7 +30,7 @@ resource "ibee_vpc" "main" {
 | `create_default_subnet` | `bool` | Optional, Defaulted | Sent as create_default_subnet with create. |
 | `default_nat_gateway_id` | `string` | Read-only | NAT gateway of the VPC, as the API reports it. Reference it in ibee_nat_port_forwarding_rule. |
 | `default_subnet_cidr` | `string` | Optional | Sent as default_subnet_cidr with create. |
-| `default_subnet_id` | `string` | Read-only | Subnet the create response returned, if any. |
+| `default_subnet_id` | `string` | Read-only | Subnet created together with the VPC (create_default_subnet), as the create response returned it. After an import it is read from the VPC's subnets: the earliest created one, since the API marks none as default. Null for a VPC created with create_default_subnet = false. |
 | `description` | `string` | Optional, Defaulted |  |
 | `id` | `string` | Read-only |  |
 | `name` | `string` | Required |  |

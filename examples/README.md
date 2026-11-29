@@ -19,4 +19,6 @@ export IBEE_TOKEN="your-api-token"
 export IBEE_WORKSPACE_ID="your-workspace-id"
 ```
 
+`IBEE_API_TOKEN`, the variable the IBEE SDKs and CLI read, also works when `IBEE_TOKEN` is not set.
+
 Review the Terraform plan before applying. Creating, replacing, or retaining infrastructure can incur charges.

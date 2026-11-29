@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -29,13 +30,6 @@ func NewGpuVmVolumeAttachmentResource() resource.Resource {
 
 var _ resource.ResourceWithImportState = (*vmVolumeAttachmentResource)(nil)
 
-type vmDataVolume struct {
-	VolumeID          string          `json:"volume_id"`
-	Mode              string          `json:"mode"`
-	GuestDevice       *string         `json:"guest_device"`
-	MountInstructions *string         `json:"mount_instructions"`
-	BillingCatalog    recoveryCatalog `json:"billing_catalog"`
-}
 type vmVolumeAttachmentModel struct {
 	ID                    types.String `tfsdk:"id"`
 	VmID                  types.String `tfsdk:"vm_id"`
@@ -53,16 +47,16 @@ func (r *vmVolumeAttachmentResource) Metadata(_ context.Context, req resource.Me
 }
 func (r *vmVolumeAttachmentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
-	resp.Schema = schema.Schema{Description: "Attaches an existing block volume to a VM through the VM's attach-volume operation. Destroy calls detach-volume; it does not delete the volume. Import using VM_ID/VOLUME_ID.", Attributes: map[string]schema.Attribute{
+	resp.Schema = schema.Schema{Description: "Attaches an existing block volume to a VM through the VM's attach-volume operation. The attachment is read from the volume (GET /block-storage/volumes/{volume_id}, its attachments entry for vm_id). Destroy calls detach-volume; it does not delete the volume. While the VM runs, the API refuses the detach (409) unless confirm_unmounted is true, so unmount the filesystem in the guest, set confirm_unmounted = true and apply before destroying, or stop the VM first. Import using VM_ID/VOLUME_ID.", Attributes: map[string]schema.Attribute{
 		"billing_catalog":         recoveryCatalogAttribute("block_storage (the volume's billing_catalog, ibee_block_volume.<name>.billing_catalog)", true),
 		"id":                      schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 		"vm_id":                   schema.StringAttribute{Required: true, PlanModifiers: replace},
 		"volume_id":               schema.StringAttribute{Required: true, PlanModifiers: replace},
 		"mode":                    schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown(), stringplanmodifier.RequiresReplace()}, Description: "single-writer (only this VM writes) or multi-writer (shared raw block access from several VMs, up to 16 on at most two compute hosts, in the same organization, workspace and site; data volumes only, with delete_on_termination off; needs shared_access_confirmed = true). Omit to use the API's default. multi-writer is not a shared file system: ordinary ext4, XFS or NTFS mounted on several VMs at once corrupts data."},
 		"shared_access_confirmed": schema.BoolAttribute{Optional: true, Description: "Sent with the attach. The API requires true with mode = multi-writer: it confirms the guests run cluster-aware software with its own locking and fencing. Without it the attach operation fails. Changing it later sends nothing."},
-		"confirm_unmounted":       schema.BoolAttribute{Optional: true, Description: "Sent as confirm_unmounted with detach-volume on destroy."},
-		"guest_device":            schema.StringAttribute{Computed: true},
-		"mount_instructions":      schema.StringAttribute{Computed: true},
+		"confirm_unmounted":       schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false), Description: "Set to true only after unmounting the volume's filesystem inside the guest: destroy then sends confirm_unmounted = true with detach-volume, which lets the API detach the volume from a running VM. With false (default) nothing is sent and the API refuses to detach from a running VM (409); stop the VM first. Destroy uses the value saved in state, so apply the change before destroying. Changing it sends nothing to the API."},
+		"guest_device":            schema.StringAttribute{Computed: true, Description: "Device name inside the guest, as the API reports it."},
+		"mount_instructions":      schema.StringAttribute{Computed: true, Description: "Mount instructions, when the API reports them."},
 	}}
 }
 func (r *vmVolumeAttachmentResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -80,30 +74,32 @@ func (r *vmVolumeAttachmentResource) route(vmID string) string {
 	return "/compute/" + r.vmType + "-vms/" + url.PathEscape(vmID)
 }
 
-// refresh finds the volume in the VM's data_volumes.
+// refresh finds the attachment in the volume's attachments (the VM read has
+// no data_volumes). The billing_catalog is the volume's, the one the attach sends.
 func (r *vmVolumeAttachmentResource) refresh(ctx context.Context, m *vmVolumeAttachmentModel) (bool, error) {
-	var vm cloudVmAPI
-	if err := r.client.do(ctx, http.MethodGet, r.route(m.VmID.ValueString()), nil, &vm); err != nil {
+	var v blockVolumeAPI
+	if err := r.client.do(ctx, http.MethodGet, blockVolumePath(m.VolumeID.ValueString()), nil, &v); err != nil {
 		return false, err
 	}
-	if vm.DataVolumes == nil {
-		return false, fmt.Errorf("the VM read has no data_volumes, so the attachment cannot be read")
+	if v.Attachments == nil {
+		return false, fmt.Errorf("the volume read has no attachments list, so the attachment cannot be read")
 	}
-	for _, v := range *vm.DataVolumes {
-		if v.VolumeID == m.VolumeID.ValueString() {
-			if err := hydrateRecoveryCatalog(&m.BillingCatalog, v.BillingCatalog); err != nil {
-				return false, err
-			}
-			m.ID = types.StringValue(m.VmID.ValueString() + "/" + m.VolumeID.ValueString())
-			if v.Mode != "" {
-				m.Mode = types.StringValue(v.Mode)
-			} else if m.Mode.IsUnknown() {
-				m.Mode = types.StringNull()
-			}
-			m.GuestDevice = types.StringPointerValue(v.GuestDevice)
-			m.MountInstructions = types.StringPointerValue(v.MountInstructions)
-			return true, nil
+	for _, a := range *v.Attachments {
+		if a.VmID == nil || *a.VmID != m.VmID.ValueString() {
+			continue
 		}
+		if err := hydrateRecoveryCatalog(&m.BillingCatalog, v.Metadata.BillingCatalog); err != nil {
+			return false, err
+		}
+		m.ID = types.StringValue(m.VmID.ValueString() + "/" + m.VolumeID.ValueString())
+		if a.Mode != "" {
+			m.Mode = types.StringValue(a.Mode)
+		} else if m.Mode.IsUnknown() {
+			m.Mode = types.StringNull()
+		}
+		m.GuestDevice = types.StringPointerValue(a.GuestDevice)
+		m.MountInstructions = types.StringPointerValue(a.MountInstructions)
+		return true, nil
 	}
 	return false, nil
 }
@@ -160,7 +156,7 @@ func (r *vmVolumeAttachmentResource) Create(ctx context.Context, req resource.Cr
 		return
 	}
 	if !found {
-		resp.Diagnostics.AddError("Volume attach unconfirmed", "Operation succeeded but the VM does not report this attachment.")
+		resp.Diagnostics.AddError("Volume attach unconfirmed", "Operation succeeded but the volume does not list an attachment to this VM.")
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
@@ -205,9 +201,10 @@ func (r *vmVolumeAttachmentResource) Delete(ctx context.Context, req resource.De
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// confirm_unmounted is sent only when the customer set it to true.
 	body := map[string]any{"volume_id": m.VolumeID.ValueString()}
-	if !m.ConfirmUnmounted.IsNull() && !m.ConfirmUnmounted.IsUnknown() {
-		body["confirm_unmounted"] = m.ConfirmUnmounted.ValueBool()
+	if known(m.ConfirmUnmounted) && m.ConfirmUnmounted.ValueBool() {
+		body["confirm_unmounted"] = true
 	}
 	var accepted operationAccepted
 	err := r.client.doH(ctx, http.MethodPost, r.route(m.VmID.ValueString())+"/actions/detach-volume", map[string]string{"X-Idempotency-Key": idempotencyKey()}, body, &accepted)
@@ -235,4 +232,5 @@ func (r *vmVolumeAttachmentResource) ImportState(ctx context.Context, req resour
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("vm_id"), parts[0])...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("volume_id"), parts[1])...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("confirm_unmounted"), false)...)
 }

@@ -33,7 +33,7 @@ variable "gpu_volume_billing_catalog" {
 variable "confirm_volumes_unmounted" {
   type        = bool
   default     = false
-  description = "Sent as confirm_unmounted with detach-volume when the attachments are destroyed."
+  description = "Set to true (and apply) only after unmounting the volumes inside the guests: destroy then sends confirm_unmounted = true, so the API detaches them from running VMs. With false the API refuses to detach from a running VM (409)."
 }
 
 data "ibee_compute_plans" "cloud" {

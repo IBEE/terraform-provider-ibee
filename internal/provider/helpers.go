@@ -13,7 +13,9 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 )
 
@@ -165,6 +167,28 @@ func createOnlyString() planmodifier.String {
 	return stringplanmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
 		resp.RequiresReplace = !req.StateValue.IsNull() && !req.PlanValue.IsUnknown() && !req.PlanValue.Equal(req.StateValue)
 	}, "Changing a recorded create-only value replaces the resource.", "Changing a recorded create-only value replaces the resource.")
+}
+
+// recordedOrReplace (and its Int64 and Set forms) is RequiresReplace for a
+// value the API does not read back: an import leaves it null, and a value
+// first set then is only recorded. Any change to a recorded value, including
+// one not known until apply, replaces the resource.
+func recordedOrReplaceInt64() planmodifier.Int64 {
+	return int64planmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.Int64Request, resp *int64planmodifier.RequiresReplaceIfFuncResponse) {
+		resp.RequiresReplace = !req.StateValue.IsNull() && !req.PlanValue.Equal(req.StateValue)
+	}, "Changing a recorded value replaces the resource; a value first set after an import is only recorded.", "Changing a recorded value replaces the resource; a value first set after an import is only recorded.")
+}
+
+func recordedOrReplaceSet() planmodifier.Set {
+	return setplanmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.SetRequest, resp *setplanmodifier.RequiresReplaceIfFuncResponse) {
+		resp.RequiresReplace = !req.StateValue.IsNull() && !req.PlanValue.Equal(req.StateValue)
+	}, "Changing a recorded value replaces the resource; a value first set after an import is only recorded.", "Changing a recorded value replaces the resource; a value first set after an import is only recorded.")
+}
+
+func recordedOrReplace() planmodifier.String {
+	return stringplanmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+		resp.RequiresReplace = !req.StateValue.IsNull() && !req.PlanValue.Equal(req.StateValue)
+	}, "Changing a recorded value replaces the resource; a value first set after an import is only recorded.", "Changing a recorded value replaces the resource; a value first set after an import is only recorded.")
 }
 
 // configureResourceClient returns the provider's API client for a resource.

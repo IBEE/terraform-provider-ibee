@@ -137,7 +137,24 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 		run(0, "state", "rm", address)
 		run(0, "import", "-input=false", "-no-color", address, kind+"-vm-id")
 	}
+	// The VM read has no site_id, template_id or plan_id (as in production): the
+	// import plan records them in place, never replaces the VM, and the apply
+	// sends no resize because the VM already has the plan's shape.
+	recorded := run(2, "plan", "-detailed-exitcode", "-input=false", "-no-color")
+	for _, kind := range []string{"cloud", "gpu"} {
+		if !strings.Contains(recorded, "ibee_"+kind+"_vm.test will be updated in-place") || strings.Contains(recorded, "must be replaced") || strings.Contains(recorded, "delete_public_ip_action") {
+			t.Fatalf("imported %s VM must only record the values the read omits:\n%s", kind, recorded)
+		}
+	}
+	run(0, "apply", "-auto-approve", "-input=false", "-no-color")
 	run(0, "plan", "-detailed-exitcode", "-input=false", "-no-color")
+	f.mu.Lock()
+	for _, kind := range []string{"cloud", "gpu"} {
+		if f.resizes[kind] != 0 {
+			t.Errorf("recording the imported %s VM's plan sent a resize", kind)
+		}
+	}
+	f.mu.Unlock()
 	// Simulate pre-existing monthly purchases before importing. Omitted terms must
 	// preserve the canonical one-month commitment, rather than plan replacement.
 	f.mu.Lock()
@@ -158,6 +175,12 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 			run(0, "import", "-input=false", "-no-color", address, item.id)
 		}
 	}
+	// The attachments and policies import clean; the VMs record what the read omits.
+	recorded = run(2, "plan", "-detailed-exitcode", "-input=false", "-no-color")
+	if strings.Contains(recorded, "must be replaced") || strings.Contains(recorded, "volume_attachment.test will be") || strings.Contains(recorded, "backup_policy.test will be") {
+		t.Fatalf("imported attachments and policies must plan no change:\n%s", recorded)
+	}
+	run(0, "apply", "-auto-approve", "-input=false", "-no-color")
 	run(0, "plan", "-detailed-exitcode", "-input=false", "-no-color")
 	// Even explicit legacy frequency is safe if unchanged. New hourly schedules
 	// and edits to existing hourly schedules are covered by focused schedule tests.
@@ -197,11 +220,13 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 			t.Fatalf("plan change did not resize %s VM in place:\n%s", kind, resize)
 		}
 	}
+	// The VM read has no plan_id: the apply must record the planned plan (no
+	// "inconsistent result after apply") and the next plan must be clean.
 	run(0, "apply", "-auto-approve", "-input=false", "-no-color")
 	run(0, "plan", "-detailed-exitcode", "-input=false", "-no-color")
 	f.mu.Lock()
 	for _, kind := range []string{"cloud", "gpu"} {
-		if f.resizes[kind] != 1 || f.vms[kind]["cpu"] != float64(8) || f.vms[kind]["plan_id"] != kind+"-plan-large" {
+		if f.resizes[kind] != 1 || f.vms[kind]["cpu"] != float64(8) {
 			t.Errorf("%s resize not applied in place: resizes=%d vm=%v", kind, f.resizes[kind], f.vms[kind])
 		}
 	}
@@ -216,10 +241,23 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 		f.vms[kind]["billing_catalog"] = computeTestSelectedBillingTerm("HOURLY")
 	}
 	f.mu.Unlock()
-	// The VMs were created without delete_public_ip_action: the provider has no
-	// default, and the API requires the choice to delete a VM with an automatic
-	// public IP (the fixture answers 400 without it, as the API does). Adding it
-	// is an in-place change that sends no mutation; destroy then sends it.
+	// The VMs were created without delete_public_ip_action, and the provider has
+	// no default: a destroy plan fails before anything is destroyed or sent.
+	f.mu.Lock()
+	deletes := f.deletes
+	f.mu.Unlock()
+	refused := run(1, "plan", "-destroy", "-input=false", "-no-color")
+	if !strings.Contains(refused, "Missing delete_public_ip_action") || !strings.Contains(refused, "terraform apply") {
+		t.Fatalf("destroy plan without delete_public_ip_action must fail with a clear diagnostic:\n%s", refused)
+	}
+	// reserve without the Reserved IP's billing catalog fails at plan time.
+	withReserve := strings.ReplaceAll(larger, " tags = [\"terraform\"]", " tags = [\"terraform\"]\n delete_public_ip_action = \"reserve\"")
+	writeTestFile(t, filepath.Join(work, "main.tf"), withReserve)
+	if out := run(1, "plan", "-input=false", "-no-color"); !strings.Contains(out, "Missing delete_reserved_ip_billing_catalog") {
+		t.Fatalf("reserve without its catalog must fail at plan time:\n%s", out)
+	}
+	// Adding the choice is an in-place change that sends no mutation; destroy
+	// then sends it (the fixture answers 400 without a choice, as the API does).
 	withAction := strings.ReplaceAll(larger, " tags = [\"terraform\"]", " tags = [\"terraform\"]\n delete_public_ip_action = \"release\"")
 	writeTestFile(t, filepath.Join(work, "main.tf"), withAction)
 	added := run(2, "plan", "-detailed-exitcode", "-input=false", "-no-color")
@@ -235,9 +273,12 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 	run(0, "plan", "-detailed-exitcode", "-input=false", "-no-color")
 	f.mu.Lock()
 	for _, kind := range []string{"cloud", "gpu"} {
-		if f.resizes[kind] != 1 || f.vms[kind]["plan_id"] != kind+"-plan-large" {
-			t.Errorf("adding delete_public_ip_action mutated the %s VM: resizes=%d vm=%v", kind, f.resizes[kind], f.vms[kind])
+		if f.resizes[kind] != 1 {
+			t.Errorf("adding delete_public_ip_action mutated the %s VM: resizes=%d", kind, f.resizes[kind])
 		}
+	}
+	if f.deletes != deletes {
+		t.Errorf("a refused destroy plan sent %d VM deletes", f.deletes-deletes)
 	}
 	f.mu.Unlock()
 	run(0, "destroy", "-auto-approve", "-input=false", "-no-color")
@@ -259,6 +300,7 @@ type computeTerraformFixture struct {
 	admissions               int
 	vms, snapshots, policies map[string]map[string]any
 	resizes                  map[string]int
+	deletes                  int
 }
 
 func (f *computeTerraformFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -318,7 +360,15 @@ func (f *computeTerraformFixture) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		vmPath := vmBase + "/" + kind + "-vm-id"
 		snapshotPath := "/compute/" + kind + "-vm-snapshots/" + kind + "-snapshot-id"
 		if p == "/block-storage/volumes/"+kind+"-volume" && r.Method == "GET" {
-			send(map[string]any{"id": kind + "-volume", "site_id": "site", "metadata": map[string]any{"billing_catalog": map[string]any{"sku_id": "block-sku", "sku_code": "BLOCK-STD", "product_code": "block_storage", "site_id": "site", "currency": "INR"}}})
+			// Attachments are read from the volume, as in production.
+			attachments := []any{}
+			if vm, ok := f.vms[kind]; ok {
+				for _, raw := range vm["data_volumes"].([]any) {
+					v := raw.(map[string]any)
+					attachments = append(attachments, map[string]any{"attachment_id": "att-" + kind, "vm_id": kind + "-vm-id", "vm_name": vm["name"], "mode": v["mode"], "device": "vdb", "device_name": "vdb", "guest_device": v["guest_device"], "attached_at": "2026-11-29T00:00:00Z"})
+				}
+			}
+			send(map[string]any{"id": kind + "-volume", "site_id": "site", "attachments": attachments, "metadata": map[string]any{"billing_catalog": map[string]any{"sku_id": "block-sku", "sku_code": "BLOCK-STD", "product_code": "block_storage", "site_id": "site", "currency": "INR"}}})
 			return
 		}
 		if p == vmBase && r.Method == "POST" {
@@ -343,6 +393,7 @@ func (f *computeTerraformFixture) ServeHTTP(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			if r.Method == "DELETE" {
+				f.deletes++
 				// The API refuses to delete a VM with an automatic public IP unless the caller chooses.
 				if action, _ := body()["public_ip_action"].(string); action != "release" && action != "reserve" {
 					w.WriteHeader(400)
@@ -358,6 +409,10 @@ func (f *computeTerraformFixture) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			projection := make(map[string]any, len(vm))
 			for key, value := range vm {
 				projection[key] = value
+			}
+			// The production VM read has no site_id, template_id, plan_id or data_volumes.
+			for _, key := range []string{"site_id", "template_id", "plan_id", "data_volumes"} {
+				delete(projection, key)
 			}
 			catalog := vm["billing_catalog"].(map[string]any)
 			if catalog["billing_interval"] == "HOURLY" {
