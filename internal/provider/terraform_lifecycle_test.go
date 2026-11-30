@@ -39,7 +39,7 @@ func TestTerraformLifecycle(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	cli := filepath.Join(dir, "dev.tfrc")
-	writeTestFile(t, cli, fmt.Sprintf("provider_installation {\n dev_overrides { \"devs-ibee/ibee\" = %q }\n direct {}\n}\n", bin))
+	writeTestFile(t, cli, fmt.Sprintf("provider_installation {\n dev_overrides { \"ibee/ibee\" = %q }\n direct {}\n}\n", bin))
 	gateway := &terraformFixture{allowed: true}
 	server := httptest.NewServer(gateway)
 	defer server.Close()
@@ -81,7 +81,7 @@ func TestTerraformLifecycle(t *testing.T) {
 	config := func(public bool, rotation int) {
 		writeTestFile(t, filepath.Join(work, "main.tf"), fmt.Sprintf(`terraform {
  required_version = ">= 1.11"
- required_providers { ibee = { source = "devs-ibee/ibee" } }
+ required_providers { ibee = { source = "ibee/ibee" } }
 }
 provider "ibee" {
  endpoint = %q

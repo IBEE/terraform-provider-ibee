@@ -25,7 +25,7 @@ Create a Terraform CLI configuration file with the absolute path to the `bin` di
 ```hcl
 provider_installation {
   dev_overrides {
-    "devs-ibee/ibee" = "/absolute/path/to/terraform-provider-ibee/bin"
+    "ibee/ibee" = "/absolute/path/to/terraform-provider-ibee/bin"
   }
   direct {}
 }
@@ -51,7 +51,7 @@ Create a directory for your project, change into it, and save the following as `
 terraform {
   required_version = ">= 1.11.0"
   required_providers {
-    ibee = { source = "devs-ibee/ibee" }
+    ibee = { source = "ibee/ibee" }
   }
 }
 

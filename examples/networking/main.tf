@@ -2,7 +2,7 @@ terraform {
   required_version = ">= 1.11"
   required_providers {
     ibee = {
-      source  = "devs-ibee/ibee"
+      source  = "ibee/ibee"
       version = "~> 0.1"
     }
   }

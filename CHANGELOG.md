@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.12.1
+
+The provider now publishes as **`ibee/ibee`**. Its source moved from `devs-ibee/terraform-provider-ibee` to `IBEE/terraform-provider-ibee`, and the Registry name follows the GitHub owner. No resource or schema changes.
+
+To upgrade, change the source in `required_providers`, then run `terraform init -upgrade`:
+
+```hcl
+terraform {
+  required_providers {
+    ibee = { source = "ibee/ibee", version = "~> 0.12.1" }
+  }
+}
+```
+
+State made with `devs-ibee/ibee` moves with one command:
+
+```bash
+terraform state replace-provider registry.terraform.io/devs-ibee/ibee registry.terraform.io/ibee/ibee
+```
+
+Versions already published as `devs-ibee/ibee` stay installable.
+
 ## 0.12.0
 
 Moves the provider to public API contract 0.15.0.
