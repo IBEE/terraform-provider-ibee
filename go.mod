@@ -1,4 +1,4 @@
-module github.com/devs-ibee/terraform-provider-ibee
+module github.com/IBEE/terraform-provider-ibee
 
 go 1.26.5
 
