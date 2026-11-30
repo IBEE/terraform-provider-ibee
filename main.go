@@ -5,7 +5,7 @@ import (
 	"flag"
 	"log"
 
-	"github.com/devs-ibee/terraform-provider-ibee/internal/provider"
+	"github.com/IBEE/terraform-provider-ibee/internal/provider"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 )
 
