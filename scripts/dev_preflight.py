@@ -49,11 +49,11 @@ def main():
         if build.returncode:
             raise SystemExit("Provider build failed; run make build to inspect build diagnostics.")
         cli = work / "dev.tfrc"
-        cli.write_text('provider_installation {\n dev_overrides { "devs-ibee/ibee" = ' + json.dumps(str(binary.parent)) + ' }\n direct {}\n}\n')
+        cli.write_text('provider_installation {\n dev_overrides { "ibee/ibee" = ' + json.dumps(str(binary.parent)) + ' }\n direct {}\n}\n')
         env["TF_CLI_CONFIG_FILE"] = str(cli)
         (work / "main.tf").write_text('''terraform {
   required_version = ">= 1.11.0"
-  required_providers { ibee = { source = "devs-ibee/ibee" } }
+  required_providers { ibee = { source = "ibee/ibee" } }
 }
 provider "ibee" {}
 data "ibee_billing_eligibility" "account" {}

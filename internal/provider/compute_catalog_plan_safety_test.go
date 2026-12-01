@@ -140,7 +140,7 @@ func TestTerraformComputeCatalogPlanSafety(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	cli := filepath.Join(t.TempDir(), "dev.tfrc")
-	writeTestFile(t, cli, fmt.Sprintf("provider_installation {\n dev_overrides { \"devs-ibee/ibee\" = %q }\n direct {}\n}\n", bin))
+	writeTestFile(t, cli, fmt.Sprintf("provider_installation {\n dev_overrides { \"ibee/ibee\" = %q }\n direct {}\n}\n", bin))
 	var env []string
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
@@ -160,7 +160,7 @@ func TestTerraformComputeCatalogPlanSafety(t *testing.T) {
 			defer srv.Close()
 			work := t.TempDir()
 			writeTestFile(t, filepath.Join(work, "main.tf"), fmt.Sprintf(`terraform {
- required_providers { ibee = { source = "devs-ibee/ibee" } }
+ required_providers { ibee = { source = "ibee/ibee" } }
 }
 provider "ibee" {
  endpoint = %q

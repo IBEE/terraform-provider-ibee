@@ -3,7 +3,7 @@ terraform {
 
   required_providers {
     ibee = {
-      source = "devs-ibee/ibee"
+      source = "ibee/ibee"
     }
   }
 }

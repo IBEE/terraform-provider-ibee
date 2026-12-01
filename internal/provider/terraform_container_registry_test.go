@@ -30,7 +30,7 @@ func TestTerraformContainerRegistry(t *testing.T) {
 		}
 	}
 	cli := filepath.Join(dir, "dev.tfrc")
-	writeTestFile(t, cli, fmt.Sprintf("provider_installation {\n dev_overrides { \"devs-ibee/ibee\" = %q }\n}\n", bin))
+	writeTestFile(t, cli, fmt.Sprintf("provider_installation {\n dev_overrides { \"ibee/ibee\" = %q }\n}\n", bin))
 	var env []string
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
@@ -73,7 +73,7 @@ func TestTerraformContainerRegistry(t *testing.T) {
 	defer server.Close()
 	writeTestFile(t, filepath.Join(work, "main.tf"), fmt.Sprintf(`terraform {
   required_providers {
-    ibee = { source = "devs-ibee/ibee" }
+    ibee = { source = "ibee/ibee" }
   }
 }
 provider "ibee" {

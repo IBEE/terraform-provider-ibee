@@ -36,7 +36,7 @@ func TestTerraformLifecycleBucketConfiguration(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	cli := filepath.Join(dir, "dev.tfrc")
-	writeTestFile(t, cli, fmt.Sprintf("provider_installation {\n dev_overrides { \"devs-ibee/ibee\" = %q }\n direct {}\n}\n", bin))
+	writeTestFile(t, cli, fmt.Sprintf("provider_installation {\n dev_overrides { \"ibee/ibee\" = %q }\n direct {}\n}\n", bin))
 	var mu sync.Mutex
 	sections := map[string][]any{"cors": {}, "lifecycle": {}, "notifications": {}}
 	puts := map[string]int{}
@@ -148,7 +148,7 @@ func TestTerraformLifecycleBucketConfiguration(t *testing.T) {
 	}
 	config := fmt.Sprintf(`terraform {
  required_version = ">= 1.11"
- required_providers { ibee = { source = "devs-ibee/ibee" } }
+ required_providers { ibee = { source = "ibee/ibee" } }
 }
 provider "ibee" {
  endpoint = %q

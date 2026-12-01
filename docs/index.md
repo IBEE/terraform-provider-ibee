@@ -17,7 +17,7 @@ Terraform 1.11 or newer is required. Set `IBEE_TOKEN` (or `IBEE_API_TOKEN`, the 
 terraform {
   required_version = ">= 1.11.0"
   required_providers {
-    ibee = { source = "devs-ibee/ibee" }
+    ibee = { source = "ibee/ibee" }
   }
 }
 

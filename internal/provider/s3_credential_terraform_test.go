@@ -40,7 +40,7 @@ func TestTerraformLifecycleS3Credential(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	cli := filepath.Join(dir, "dev.tfrc")
-	writeTestFile(t, cli, fmt.Sprintf("provider_installation {\n dev_overrides { \"devs-ibee/ibee\" = %q }\n direct {}\n}\n", bin))
+	writeTestFile(t, cli, fmt.Sprintf("provider_installation {\n dev_overrides { \"ibee/ibee\" = %q }\n direct {}\n}\n", bin))
 	f := &s3TerraformFixture{allowed: true, keys: map[string]map[string]any{}}
 	server := httptest.NewServer(f)
 	defer server.Close()
@@ -78,7 +78,7 @@ func TestTerraformLifecycleS3Credential(t *testing.T) {
 	config := func(permission, scope, buckets string) {
 		writeTestFile(t, filepath.Join(work, "main.tf"), fmt.Sprintf(`terraform {
  required_version = ">= 1.11"
- required_providers { ibee = { source = "devs-ibee/ibee" } }
+ required_providers { ibee = { source = "ibee/ibee" } }
 }
 provider "ibee" {
  endpoint = %q

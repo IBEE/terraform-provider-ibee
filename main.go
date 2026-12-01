@@ -18,7 +18,7 @@ func main() {
 	flag.Parse()
 
 	err := providerserver.Serve(context.Background(), provider.New(version), providerserver.ServeOpts{
-		Address: "registry.terraform.io/devs-ibee/ibee",
+		Address: "registry.terraform.io/ibee/ibee",
 		Debug:   debug,
 	})
 	if err != nil {
