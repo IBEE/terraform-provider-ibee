@@ -12,6 +12,7 @@ Each directory below is an independent Terraform configuration. Set the required
 | CDN | [cdn](cdn/main.tf) |
 | Container Registry | [container-registry](container-registry/main.tf) |
 | Managed Kubernetes | [kubernetes](kubernetes/main.tf) ([notes](kubernetes/README.md)) |
+| API tokens | [api-tokens](api-tokens/main.tf) |
 
 Set your API token and workspace ID in the environment:
 

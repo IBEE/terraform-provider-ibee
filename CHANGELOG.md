@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.14.0 (2026-12-04)
+
+Moves the provider to public API contract 0.18.0 and adds API token management.
+
+- New resource `ibee_api_token`: create and revoke IBEE API tokens with an API
+  token that holds `api-tokens.write` (`POST /api-tokens`, `GET` and `DELETE
+  /api-tokens/{token_id}`). Every argument replaces the token. The token value
+  is returned once at creation and kept in state as a sensitive attribute, so
+  keep state in an encrypted remote backend. Import by token ID (the value
+  stays null). A token that is gone (404) or revoked outside Terraform leaves
+  state.
+- `expires_at` (RFC 3339) is optional: leave it out for the calling token's
+  expiry. A later time than the calling token's is refused (`403
+  expiry_exceeds_parent`). Use a fixed date, not `timestamp()`, or every plan
+  replaces the token.
+- New data source `ibee_api_token_scopes` (`GET /api-token-scopes`).
+- New example `examples/api-tokens`.
+- The vendored contract is 0.18.0. Contract 0.17.0's VPU VMs are not surfaced yet.
+
 ## 0.13.0 (2026-12-03)
 
 Moves the provider to public API contract 0.16.0 and adds Managed Kubernetes. The
