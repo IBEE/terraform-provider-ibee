@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: IBEE Solutions API
-  version: 0.15.1
+  version: 0.16.0
   description: 'Public API reference for IBEE Solutions.
 
 
@@ -72,6 +72,12 @@ tags:
     wallet and quotas belong to the organization, across its workspaces.
   x-fern-display-name: Billing
   x-displayName: Billing
+- name: Kubernetes
+  description: Create and manage Managed Kubernetes clusters and their node pools,
+    and download a cluster's kubeconfig. Workloads are managed with kubectl and the
+    Kubernetes API, not this API.
+  x-fern-display-name: Kubernetes
+  x-displayName: Kubernetes
 security:
 - IbeeApiToken: []
 paths:
@@ -2198,8 +2204,8 @@ paths:
       - Object Storage
       summary: Delete S3 credential
       description: 'Deletes a credential record permanently. Revoke it first with
-        POST /object-storage/credentials/{access_key_id}/revoke; the portal deletes
-        revoked credentials only. Requires scope: object-storage.write.'
+        POST /object-storage/credentials/{access_key_id}/revoke: an active key answers
+        409 ("revoke it first") and keeps working. Requires scope: object-storage.write.'
       operationId: deleteS3Credential
       x-ibee-required-scope: object-storage.write
       parameters:
@@ -2220,6 +2226,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '423':
           $ref: '#/components/responses/Locked'
         '503':
@@ -3618,11 +3626,19 @@ paths:
       - $ref: '#/components/parameters/ReservedIpId'
       responses:
         '200':
-          description: Reserved IP detached successfully.
+          description: Reserved IP detached successfully. The answer carries `deletion`
+            with state `detached`.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ReservedIp'
+                allOf:
+                - $ref: '#/components/schemas/ReservedIp'
+                - type: object
+                  properties:
+                    deletion:
+                      description: What happened to the address (`state` `detached`).
+                      allOf:
+                      - $ref: '#/components/schemas/DeletionState'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -4252,10 +4268,11 @@ paths:
       description: 'Creates a load balancer from a full specification. Answers 202
         with an operation to read with getLoadBalancerOperation. Targets are checked
         before anything is reserved: a VM the region cannot reach (for example one
-        without a public IP), or a private target in a region whose `capabilities.private_targets`
-        is false (see listLoadBalancerRegions), answers 422 `target_not_usable`. Billed
-        per node-hour; a Billing refusal is 402 `billing_denied` with `billing_reason`.
-        Requires scope: load-balancer.write.'
+        without a public IP), a private IP target without a VPC, or a private target
+        in a region whose `capabilities.private_targets` is false (see listLoadBalancerRegions),
+        answers 422 `target_not_usable`; a VM listed by ID and again by its IP on
+        the same port answers 422 `duplicate_target`. Billed per node-hour; a Billing
+        refusal is 402 `billing_denied` with `billing_reason`. Requires scope: load-balancer.write.'
       operationId: createLoadBalancer
       x-ibee-required-scope: load-balancer.write
       parameters:
@@ -11178,6 +11195,541 @@ paths:
           $ref: '#/components/responses/ContentTooLarge'
         '502':
           $ref: '#/components/responses/BadGateway'
+  /kubernetes/plans:
+    get:
+      tags:
+      - Kubernetes
+      summary: List Kubernetes plans
+      description: 'Where Managed Kubernetes is sold and each availability tier''s
+        price per cluster-hour, from the billing catalog. Workers are billed separately
+        as cloud VMs at their plan''s price (see listComputePlans). An empty `siteCodes`
+        means Kubernetes is not sold anywhere yet. A tier is null when Billing has
+        no hourly price for it in this currency. Requires scope: kubernetes.read.'
+      operationId: listKubernetesPlans
+      x-ibee-required-scope: kubernetes.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - name: currency
+        in: query
+        required: false
+        description: ISO 4217 code of the currency to quote prices in. Default `INR`.
+        schema:
+          type: string
+          default: INR
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesPlans'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters:
+    get:
+      tags:
+      - Kubernetes
+      summary: List Kubernetes clusters
+      description: 'Lists the workspace''s Kubernetes clusters with their node pools
+        and latest operation. Deleted clusters are listed with `state` `deleted`.
+        Requires scope: kubernetes.read.'
+      operationId: listKubernetesClusters
+      x-ibee-required-scope: kubernetes.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesClusterList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+    post:
+      tags:
+      - Kubernetes
+      summary: Create a Kubernetes cluster
+      description: 'Creates a managed Kubernetes cluster with one or more worker node
+        pools. Answers 202 with the cluster and the operation that builds it; follow
+        it with getKubernetesOperation. New clusters use NAT connectivity: the workers
+        reach the internet through a NAT gateway and have no public IPs. `network.mode`
+        `create` makes a new NAT VPC (and its NAT gateway) for the cluster; `existing`
+        uses a NAT VPC and subnet you already have. Before anything is created, Billing
+        is asked about the tier''s cluster SKU, every pool''s worker SKU and the plan''s
+        VM limit (counting each pool''s `replicas`, or its `autoscaling.max_replicas`),
+        and the NAT gateway when a VPC is created; a refusal is 402 `billing_denied`
+        with `billing_reason`. Other refusals: 409 `cluster_name_taken` or `idempotency_key_reused`;
+        422 `unsupported_site`, `unsupported_kubernetes_version`, `unknown_sku`, `unsupported_sku`,
+        `sku_not_offered_here`, `node_pool_limit`, `replica_limit` or `duplicate_node_pool_name`.
+        Requires scope: kubernetes.write.'
+      operationId: createKubernetesCluster
+      x-ibee-required-scope: kubernetes.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KubernetesClusterCreate'
+      responses:
+        '202':
+          description: Accepted. The cluster is `provisioning`; follow `operation`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesOperationAccepted'
+        '402':
+          $ref: '#/components/responses/PaymentRequired'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}:
+    get:
+      tags:
+      - Kubernetes
+      summary: Get a Kubernetes cluster
+      description: 'Returns one cluster with its node pools and latest operation.
+        `customer_api_endpoint` is set once the cluster is `running` and its kubeconfig
+        can be downloaded. Requires scope: kubernetes.read.'
+      operationId: getKubernetesCluster
+      x-ibee-required-scope: kubernetes.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesCluster'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+    delete:
+      tags:
+      - Kubernetes
+      summary: Delete a Kubernetes cluster
+      description: 'Deletes the cluster, its control plane and every worker node.
+        Answers 202 with the operation and a `deletion` object. The VPC and NAT gateway
+        the cluster created stay unless the body chooses them; a chosen one is still
+        kept while anything besides the cluster''s own workers uses it (see getKubernetesClusterDeletePreview).
+        Deleting the VPC without its NAT gateway is refused with 422 `vpc_needs_nat_gateway`.
+        Another running change answers 409 `operation_in_progress`. Requires scope:
+        kubernetes.write.'
+      operationId: deleteKubernetesCluster
+      x-ibee-required-scope: kubernetes.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      - $ref: '#/components/parameters/KubernetesIdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KubernetesClusterDelete'
+      responses:
+        '202':
+          description: Accepted. The `deletion` object says the deletion has started
+            (`state` `deleting`) and `check` names the read that answers 404 once
+            it is gone.
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/KubernetesOperationAccepted'
+                - $ref: '#/components/schemas/DeletionAnswer'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/delete-preview:
+    get:
+      tags:
+      - Kubernetes
+      summary: Preview a Kubernetes cluster delete
+      description: 'Lists what a cluster delete may also remove: the VPC and NAT gateway
+        the cluster created (null when it used an existing VPC), with how many other
+        resources use each. Requires scope: kubernetes.read.'
+      operationId: getKubernetesClusterDeletePreview
+      x-ibee-required-scope: kubernetes.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesClusterDeletePreview'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/kubeconfig:
+    post:
+      tags:
+      - Kubernetes
+      summary: Get a cluster's kubeconfig
+      description: 'Returns the cluster''s kubeconfig, for `kubectl` and other Kubernetes
+        tools. It carries a client certificate with administrator access to the cluster:
+        store it like a password. Every call returns the same credential, and the
+        API has no call to rotate or revoke it yet; deleting the cluster ends it.
+        It needs write access because it administers workloads, and the answer is
+        never cached. A cluster that is not `running` answers 409 `cluster_not_running`;
+        one whose credential is still being prepared answers 409 `kubeconfig_pending`
+        (retry shortly). Requires scope: kubernetes.write.'
+      operationId: getKubernetesKubeconfig
+      x-ibee-required-scope: kubernetes.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      responses:
+        '200':
+          description: Success. Sent with `Cache-Control` `no-store`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesKubeconfig'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/node-pools:
+    post:
+      tags:
+      - Kubernetes
+      summary: Add a node pool
+      description: 'Adds a node pool to a running cluster. Answers 202 with the operation.
+        Billing is asked about the pool''s worker SKU and the plan''s VM limit for
+        its `replicas` (or `autoscaling.max_replicas`) first; a refusal is 402 `billing_denied`.
+        Other refusals: 409 `node_pool_name_taken`, `cluster_not_running` or `operation_in_progress`;
+        422 `node_pool_limit`, `replica_limit` or a SKU error. Requires scope: kubernetes.write.'
+      operationId: createKubernetesNodePool
+      x-ibee-required-scope: kubernetes.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      - $ref: '#/components/parameters/KubernetesIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KubernetesNodePoolCreate'
+      responses:
+        '202':
+          description: Accepted. The new pool is `provisioning`; follow `operation`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesOperationAccepted'
+        '402':
+          $ref: '#/components/responses/PaymentRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/node-pools/{node_pool_id}:
+    patch:
+      tags:
+      - Kubernetes
+      summary: Resize a node pool
+      description: 'Sets a pool''s size: a fixed `replicas` count (which also turns
+        autoscaling off) or new `autoscaling` bounds. Answers 202 with the operation.
+        Only the nodes a larger size adds are put to Billing; a refusal is 402 `billing_denied`.
+        The same size answers 409 `replicas_unchanged` or `autoscaling_unchanged`;
+        a pool that is not ready answers 409 `node_pool_not_ready`. Requires scope:
+        kubernetes.write.'
+      operationId: updateKubernetesNodePool
+      x-ibee-required-scope: kubernetes.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      - $ref: '#/components/parameters/KubernetesNodePoolId'
+      - $ref: '#/components/parameters/KubernetesIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KubernetesNodePoolSize'
+      responses:
+        '202':
+          description: Accepted. Follow `operation`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesOperationAccepted'
+        '402':
+          $ref: '#/components/responses/PaymentRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+    delete:
+      tags:
+      - Kubernetes
+      summary: Delete a node pool
+      description: 'Deletes the pool and its worker nodes. Answers 202 with the operation
+        and a `deletion` object; the pool disappears from the cluster when the operation
+        succeeds. Requires scope: kubernetes.write.'
+      operationId: deleteKubernetesNodePool
+      x-ibee-required-scope: kubernetes.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      - $ref: '#/components/parameters/KubernetesNodePoolId'
+      - $ref: '#/components/parameters/KubernetesIdempotencyKey'
+      responses:
+        '202':
+          description: Accepted. The `deletion` object says the deletion has started
+            (`state` `deleting`); follow `operation`.
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/KubernetesOperationAccepted'
+                - $ref: '#/components/schemas/DeletionAnswer'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/operations/{operation_id}:
+    get:
+      tags:
+      - Kubernetes
+      summary: Get a Kubernetes operation
+      description: 'Returns one cluster or node pool operation: its `state`, the `phase`
+        it is in, and why it waits or failed. Read it every few seconds until `state`
+        is `succeeded`, `failed` or `cancelled`. Requires scope: kubernetes.read.'
+      operationId: getKubernetesOperation
+      x-ibee-required-scope: kubernetes.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - name: operation_id
+        in: path
+        required: true
+        description: The operation's ID.
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesOperation'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
 components:
   securitySchemes:
     IbeeApiToken:
@@ -11581,6 +12133,34 @@ components:
         pattern: ^[!-~]+$
       description: A unique key for this change. Retry with the same key and body
         to get the same operation back.
+    KubernetesIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: ^[!-~]+$
+      description: A unique key for this change. Retry with the same key and body
+        to get the same operation back; the same key with a different body answers
+        409 `idempotency_key_reused`. `X-Idempotency-Key` is accepted too.
+    KubernetesClusterId:
+      name: cluster_id
+      in: path
+      required: true
+      description: The cluster's ID.
+      schema:
+        type: string
+        format: uuid
+    KubernetesNodePoolId:
+      name: node_pool_id
+      in: path
+      required: true
+      description: The node pool's ID.
+      schema:
+        type: string
+        format: uuid
   responses:
     BadRequest:
       description: 'The request is invalid. From the gateway: `workspace_id_required`
@@ -13331,7 +13911,9 @@ components:
           minLength: 3
           maxLength: 63
           example: production-assets
-          description: Unique bucket name within the workspace.
+          description: Unique bucket name within the workspace. The longest name allowed
+            is 63 characters minus the workspace ID's length minus 2 (55 for a 6-digit
+            workspace ID); a longer name answers 400 with the limit.
         region:
           title: Region
           type: string
@@ -13455,12 +14037,14 @@ components:
           type: integer
           example: 42
           description: Number of objects stored in the bucket. Returned by the read
-            and list endpoints only.
+            and list endpoints only. Counted in 15-minute batches, so it catches up
+            about 15–35 minutes after objects are uploaded or deleted.
         total_size:
           type: integer
           example: 1048576
           description: Total size in bytes of the objects stored in the bucket. Returned
-            by the read and list endpoints only.
+            by the read and list endpoints only. Catches up about 15–35 minutes after
+            objects are uploaded or deleted, like `object_count`.
         created_at:
           description: When the bucket was created (ISO 8601).
           type: string
@@ -13739,6 +14323,10 @@ components:
         message:
           description: Human-readable result.
           type: string
+        deletion:
+          description: What happened to the key; its `state` is `revoked`.
+          allOf:
+          - $ref: '#/components/schemas/DeletionState'
     DeletionState:
       description: 'What happened to the resource. Every successful delete, release,
         detach and revoke answer carries it. With a `200` the work is done and `state`
@@ -17176,7 +17764,9 @@ components:
           nullable: true
           allOf:
           - $ref: '#/components/schemas/DefaultRetention'
-          description: New default retention, or null to remove it.
+          description: New default retention, or null to remove it. Object Lock itself
+            stays enabled on the bucket (it can't be turned off), and objects already
+            stored keep their own retention.
     BucketNotificationFilter:
       type: object
       properties:
@@ -17208,7 +17798,9 @@ components:
         webhook_url:
           type: string
           format: uri
-          description: HTTPS endpoint that receives the events.
+          description: 'HTTPS endpoint for the events (`https://` only; anything else
+            answers 422). Delivery is not live yet: IBEE stores the rule but does
+            not call the URL.'
     BucketNotificationConfiguration:
       description: The notification rules of a bucket.
       type: object
@@ -18987,6 +19579,25 @@ components:
               description: Targets can be private addresses in a VPC. When false,
                 use VMs or addresses the region reaches publicly; a private target
                 answers 422 `target_not_usable`.
+            public_ip_targets:
+              type: boolean
+              description: A load balancer without a VPC accepts the public IPv4 address
+                of one of your VMs in this region and workspace as an `ip` target.
+                Other addresses, including servers outside IBEE, are refused with
+                422 `target_not_usable`.
+            target_kinds:
+              type: array
+              description: 'The target kinds this region accepts: `vm`, plus `ip`
+                where `private_targets` or `public_ip_targets` is true. Absent from
+                older services, which accept `vm`.'
+              example:
+              - vm
+              - ip
+              items:
+                type: string
+                enum:
+                - vm
+                - ip
     LoadBalancerHealthCheck:
       properties:
         protocol:
@@ -19395,6 +20006,7 @@ components:
       properties:
         kind:
           type: string
+          description: '`vm` for an IBEE VM by its ID, or `ip` for an IP address.'
           enum:
           - vm
           - ip
@@ -19412,6 +20024,9 @@ components:
           anyOf:
           - type: string
           - type: 'null'
+          description: For `ip` targets. Without a VPC, the public IPv4 address of
+            one of your VMs in the same region and workspace, where the region's `capabilities.public_ip_targets`
+            is true; in a VPC, a private address where `private_targets` is true.
       additionalProperties: false
       type: object
       required:
@@ -19643,3 +20258,533 @@ components:
       - version
       - max_versions
     SecretManagerJsonValue: {}
+    KubernetesPlans:
+      description: Where Managed Kubernetes is sold and what each availability tier
+        costs per cluster-hour.
+      type: object
+      required:
+      - siteCodes
+      - tiers
+      properties:
+        siteCodes:
+          description: Site codes where clusters can be created (the `site_code` of
+            listComputeSites). Empty when Kubernetes is sold nowhere yet.
+          type: array
+          items:
+            type: string
+          example:
+          - HYD
+        tiers:
+          type: object
+          required:
+          - standard
+          - ha
+          properties:
+            standard:
+              description: One control-plane replica.
+              allOf:
+              - $ref: '#/components/schemas/KubernetesTierPrice'
+              nullable: true
+            ha:
+              description: Three control-plane replicas, with every pool's workers
+                spread across hosts.
+              allOf:
+              - $ref: '#/components/schemas/KubernetesTierPrice'
+              nullable: true
+    KubernetesTierPrice:
+      description: A tier's cluster charge, on top of its workers' VM prices.
+      type: object
+      required:
+      - skuCode
+      - hourlyPriceMinor
+      - currency
+      properties:
+        skuCode:
+          type: string
+          example: MK8S-CLUSTER-STANDARD
+        hourlyPriceMinor:
+          description: Price per cluster-hour in the currency's minor unit (paise
+            for INR).
+          type: integer
+        currency:
+          type: string
+          example: INR
+    KubernetesAutoscaling:
+      description: The bounds the cluster autoscaler keeps the pool's worker count
+        within. While a pool autoscales, the autoscaler owns its count.
+      type: object
+      additionalProperties: false
+      required:
+      - min_replicas
+      - max_replicas
+      properties:
+        min_replicas:
+          type: integer
+          minimum: 1
+          example: 1
+        max_replicas:
+          type: integer
+          minimum: 1
+          example: 3
+      example:
+        min_replicas: 1
+        max_replicas: 3
+    KubernetesNodePoolSize:
+      description: Exactly one of a fixed `replicas` count or `autoscaling` bounds.
+      type: object
+      additionalProperties: false
+      properties:
+        replicas:
+          description: A fixed worker count.
+          type: integer
+          minimum: 1
+        autoscaling:
+          $ref: '#/components/schemas/KubernetesAutoscaling'
+      example:
+        replicas: 3
+    KubernetesNodePoolCreate:
+      description: A node pool to create. Set exactly one of `replicas` or `autoscaling`.
+      type: object
+      additionalProperties: false
+      required:
+      - name
+      - sku_code
+      properties:
+        name:
+          description: Lowercase letters, digits and hyphens, starting with a letter;
+            unique in the cluster.
+          type: string
+          minLength: 1
+          maxLength: 30
+          pattern: ^[a-z]([-a-z0-9]*[a-z0-9])?$
+          example: workers
+        sku_code:
+          description: 'The worker plan''s SKU: the `code` of a cloud VM plan from
+            listComputePlans (`vm_type=cloud`) at the cluster''s site. Every worker
+            in the pool, autoscaled ones included, gets this plan.'
+          type: string
+          minLength: 1
+          maxLength: 64
+          example: PERFORMA-2-4-80
+        replicas:
+          description: A fixed worker count.
+          type: integer
+          minimum: 1
+          example: 2
+        autoscaling:
+          $ref: '#/components/schemas/KubernetesAutoscaling'
+    KubernetesClusterCreate:
+      description: A cluster to create.
+      type: object
+      additionalProperties: false
+      required:
+      - name
+      - kubernetes_version
+      - network
+      - connectivity
+      - node_pools
+      properties:
+        name:
+          description: Lowercase letters, digits and hyphens, starting with a letter;
+            unique in the workspace.
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: ^[a-z]([-a-z0-9]*[a-z0-9])?$
+          example: web
+        site_id:
+          description: The `site_id` from listComputeSites of a site whose `site_code`
+            is in listKubernetesPlans `siteCodes`. Left out, the cluster is created
+            at the site the Kubernetes service runs in.
+          type: string
+          example: 68b99bd78a8eda32ff3f16ea
+        kubernetes_version:
+          description: An exact Kubernetes release, `vMAJOR.MINOR.PATCH`. Offered
+            now - `v1.37.1`.
+          type: string
+          example: v1.37.1
+        tier:
+          description: '`standard` runs one control-plane replica; `ha` runs three
+            and spreads every pool''s workers across hosts.'
+          type: string
+          enum:
+          - standard
+          - ha
+          default: standard
+        network:
+          description: '`create` makes a new NAT VPC, its default subnet and a NAT
+            gateway (billed hourly) for the cluster. `existing` uses a NAT VPC and
+            subnet from the workspace (listVpcs).'
+          oneOf:
+          - type: object
+            additionalProperties: false
+            required:
+            - mode
+            properties:
+              mode:
+                type: string
+                enum:
+                - create
+          - type: object
+            additionalProperties: false
+            required:
+            - mode
+            - vpc_id
+            - subnet_id
+            properties:
+              mode:
+                type: string
+                enum:
+                - existing
+              vpc_id:
+                type: string
+              subnet_id:
+                type: string
+          discriminator:
+            propertyName: mode
+          example:
+            mode: create
+        connectivity:
+          description: Workers reach the internet through the VPC's NAT gateway. The
+            only value new clusters accept.
+          type: string
+          enum:
+          - nat
+        node_pools:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/KubernetesNodePoolCreate'
+    KubernetesClusterDelete:
+      description: What the cluster created that goes with it. Nothing is deleted
+        unless chosen, and a chosen resource is still kept while something besides
+        the cluster's own workers uses it.
+      type: object
+      additionalProperties: false
+      properties:
+        delete:
+          type: object
+          additionalProperties: false
+          properties:
+            vpc:
+              description: Also delete the VPC the cluster created. Needs `nat_gateway`
+                too.
+              type: boolean
+              default: false
+            nat_gateway:
+              description: Also delete the NAT gateway the cluster created.
+              type: boolean
+              default: false
+      example:
+        delete:
+          vpc: true
+          nat_gateway: true
+    KubernetesDeletableResource:
+      type: object
+      required:
+      - id
+      - used_by_others
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          nullable: true
+        public_ip:
+          type: string
+          nullable: true
+        used_by_others:
+          description: Resources other than this cluster's workers that use it. One
+            in use is kept even when chosen.
+          type: integer
+    KubernetesClusterDeletePreview:
+      description: What a cluster delete may also remove. Only what the cluster created
+        is listed.
+      type: object
+      properties:
+        vpc:
+          allOf:
+          - $ref: '#/components/schemas/KubernetesDeletableResource'
+          nullable: true
+        nat_gateway:
+          allOf:
+          - $ref: '#/components/schemas/KubernetesDeletableResource'
+          nullable: true
+        load_balancers:
+          description: Always empty for now; clusters don't create load balancers
+            yet.
+          type: array
+          items:
+            $ref: '#/components/schemas/KubernetesDeletableResource'
+        volumes:
+          description: Always empty for now; clusters don't create volumes yet.
+          type: array
+          items:
+            $ref: '#/components/schemas/KubernetesDeletableResource'
+    KubernetesKubeconfig:
+      description: A kubeconfig with administrator access to the cluster. Store it
+        like a password.
+      type: object
+      required:
+      - filename
+      - kubeconfig
+      properties:
+        filename:
+          type: string
+          example: web.kubeconfig
+        kubeconfig:
+          description: The kubeconfig YAML.
+          type: string
+    KubernetesNodePool:
+      type: object
+      required:
+      - id
+      - name
+      - state
+      - sku_code
+      - disk_gib
+      - replicas
+      - spread_across_hosts
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        state:
+          type: string
+          enum:
+          - provisioning
+          - ready
+          - failed
+          - deleting
+          - deleted
+        worker_profile_id:
+          type: string
+        sku_code:
+          type: string
+        cpu:
+          type: integer
+          nullable: true
+        memory_mib:
+          type: integer
+          nullable: true
+        disk_gib:
+          type: integer
+        replicas:
+          description: The fixed worker count; null while the pool autoscales.
+          type: integer
+          nullable: true
+        autoscaling:
+          description: The autoscaling bounds; null while the pool has a fixed `replicas`
+            count.
+          allOf:
+          - $ref: '#/components/schemas/KubernetesAutoscaling'
+          nullable: true
+          example:
+            min_replicas: 1
+            max_replicas: 3
+        spread_across_hosts:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    KubernetesOperation:
+      type: object
+      required:
+      - id
+      - kind
+      - state
+      - cluster_id
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          description: What the operation does, for example `create_cluster`, `create_node_pool`,
+            `scale_node_pool`, `delete_node_pool` or `delete_cluster`.
+          type: string
+        state:
+          type: string
+          enum:
+          - pending
+          - running
+          - succeeded
+          - failed
+          - cancelled
+        cluster_id:
+          type: string
+          format: uuid
+        node_pool_id:
+          type: string
+          format: uuid
+          nullable: true
+        phase:
+          description: The step a running operation is on; a failed one keeps the
+            step it failed in.
+          type: string
+          enum:
+          - network
+          - firewall
+          - control_plane
+          - workers
+          - cluster
+          nullable: true
+        progress_message:
+          type: string
+          nullable: true
+        retrying_since:
+          description: Since when it has been waiting on one of IBEE's own services;
+            null while it makes progress.
+          type: string
+          format: date-time
+          nullable: true
+        waiting_reason:
+          description: '`worker_capacity` while the site has no room for its worker
+            nodes; null otherwise.'
+          type: string
+          nullable: true
+        waiting_since:
+          type: string
+          format: date-time
+          nullable: true
+        error_code:
+          type: string
+          nullable: true
+        error_message:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+    KubernetesCluster:
+      type: object
+      required:
+      - id
+      - name
+      - state
+      - site_id
+      - kubernetes_version
+      - tier
+      - network_mode
+      - connectivity
+      - endpoint
+      - node_pools
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        state:
+          type: string
+          enum:
+          - provisioning
+          - running
+          - failed
+          - deleting
+          - deleted
+        site_id:
+          type: string
+        kubernetes_version:
+          type: string
+          example: v1.37.1
+        tier:
+          type: string
+          enum:
+          - standard
+          - ha
+        tier_sku_code:
+          type: string
+          nullable: true
+        network_mode:
+          description: '`create` when the cluster made its VPC, `existing` when it
+            uses one from the workspace.'
+          type: string
+        connectivity:
+          type: string
+          enum:
+          - public_ip
+          - nat
+          - private
+        vpc_id:
+          type: string
+          nullable: true
+        subnet_id:
+          type: string
+          nullable: true
+        nat_gateway_id:
+          type: string
+          nullable: true
+        firewall_group_id:
+          type: string
+          nullable: true
+        endpoint:
+          description: The control plane's address inside IBEE.
+          type: object
+          required:
+          - address
+          - api_port
+          properties:
+            address:
+              type: string
+            api_port:
+              type: integer
+        customer_api_endpoint:
+          description: The Kubernetes API URL your kubeconfig points at; set once
+            the cluster is running and its kubeconfig is ready.
+          type: string
+          nullable: true
+        node_pools:
+          type: array
+          items:
+            $ref: '#/components/schemas/KubernetesNodePool'
+        last_operation:
+          description: The most recent operation - what the cluster is doing now,
+            or why it last failed.
+          allOf:
+          - $ref: '#/components/schemas/KubernetesOperation'
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    KubernetesClusterList:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/KubernetesCluster'
+    KubernetesOperationAccepted:
+      description: The operation that carries the change, and the cluster as it is
+        now.
+      type: object
+      required:
+      - operation
+      - cluster
+      properties:
+        operation:
+          $ref: '#/components/schemas/KubernetesOperation'
+        cluster:
+          $ref: '#/components/schemas/KubernetesCluster'

@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.13.0 (2026-12-03)
+
+Moves the provider to public API contract 0.16.0 and adds Managed Kubernetes. The
+provider relays the API: sites, versions, plans, limits, prices and Billing are decided by
+the service, and a refusal is shown as the API answers it (for example `402
+billing_denied` with `billing_reason`).
+
+- New resource `ibee_kubernetes_cluster`: a cluster with its first node pool
+  (`node_pool`). Create waits for the cluster's operation (`timeouts.create`, 30m by
+  default; `update` and `delete` likewise). `node_pool.replicas` and
+  `node_pool.autoscaling` resize the pool in place; any other change replaces the
+  cluster. `network_mode` is `create` (a new NAT VPC and NAT gateway) or `existing`
+  (`vpc_id` and `subnet_id`). `delete_vpc` and `delete_nat_gateway` (default `false`)
+  choose what destroy also removes; they are only recorded until destroy. Import with
+  the cluster ID; `node_pool` is then the cluster's oldest pool.
+- New resource `ibee_kubernetes_node_pool`: an extra pool, resized in place. Import with
+  `CLUSTER_ID/NODE_POOL_ID`.
+- New data sources `ibee_kubernetes_plans` (site codes and each tier's price per
+  cluster-hour), `ibee_kubernetes_cluster` (a cluster by ID, with its pools, endpoint and
+  last operation) and `ibee_kubernetes_kubeconfig`.
+- `ibee_kubernetes_kubeconfig` returns `raw_config` and the values the `kubernetes` and
+  `helm` providers take: `host`, `cluster_ca_certificate`, `client_certificate` and
+  `client_key` (PEM). **The kubeconfig is a permanent administrator credential**: the API
+  can't rotate or revoke it, and the data source writes it to state and saved plan files.
+  Use an encrypted state backend with restricted access. The cluster resource never holds
+  the kubeconfig. While the credential is prepared (`409 kubeconfig_pending`) the data
+  source asks again until the provider's `operation_timeout`.
+- While another change runs on a cluster (`409 operation_in_progress`), changes are sent
+  again with the same `Idempotency-Key` until accepted or the timeout ends. A resize to
+  the size a pool already has (`409 replicas_unchanged` or `autoscaling_unchanged`)
+  counts as done. A cluster or pool whose create fails stays in state, tainted, and the
+  error names the operation's phase, waiting reason and error code.
+- `ibee_sites`: `sites[*].site_code`, to match the site codes `ibee_kubernetes_plans`
+  lists.
+- New example `examples/kubernetes`: a cluster, an autoscaling pool, and the kubeconfig
+  configuring the `hashicorp/kubernetes` provider. `make docs` now runs `terraform init`
+  (in a temporary directory) for examples that need another provider.
+- Adds the `gopkg.in/yaml.v3` dependency to read the kubeconfig.
+- Contract 0.15.2 to 0.16.0 changes outside Kubernetes are not surfaced yet: load balancer
+  region `public_ip_targets` and `target_kinds`, and the `deletion` objects on reserved IP
+  detach and S3 credential revoke. Existing resources behave as before.
+
 ## 0.12.1
 
 The provider now publishes as **`ibee/ibee`**. Its source moved from `devs-ibee/terraform-provider-ibee` to `IBEE/terraform-provider-ibee`, and the Registry name follows the GitHub owner. No resource or schema changes.

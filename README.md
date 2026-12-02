@@ -37,7 +37,7 @@ variable "site_id" {
 
 ## Resources
 
-Browse highlighted resources: [Cloud VM](docs/resources/cloud_vm.md), [VPC](docs/resources/vpc.md), [Load balancer](docs/resources/load_balancer.md), [Bucket](docs/resources/bucket.md), [CDN distribution](docs/resources/cdn_distribution.md), [Container registry](docs/resources/container_registry.md), and [Secret Manager](docs/resources/secret_manager.md). The [provider documentation](docs/index.md) lists all resources and data sources.
+Browse highlighted resources: [Cloud VM](docs/resources/cloud_vm.md), [VPC](docs/resources/vpc.md), [Load balancer](docs/resources/load_balancer.md), [Bucket](docs/resources/bucket.md), [CDN distribution](docs/resources/cdn_distribution.md), [Container registry](docs/resources/container_registry.md), [Kubernetes cluster](docs/resources/kubernetes_cluster.md), and [Secret Manager](docs/resources/secret_manager.md). The [provider documentation](docs/index.md) lists all resources and data sources.
 
 The provider manages infrastructure only. One-off operations, such as power actions, restoring a backup or purging a CDN cache, belong in the [CLI or SDKs](https://ibee.ai/docs). Files go through the S3 API, images through the registry, and secret values through the Vault API; Terraform never carries them.
 

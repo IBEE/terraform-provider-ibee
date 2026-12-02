@@ -11,6 +11,7 @@ Each directory below is an independent Terraform configuration. Set the required
 | Object storage and Secret Manager | [storage](storage/main.tf) |
 | CDN | [cdn](cdn/main.tf) |
 | Container Registry | [container-registry](container-registry/main.tf) |
+| Managed Kubernetes | [kubernetes](kubernetes/main.tf) ([notes](kubernetes/README.md)) |
 
 Set your API token and workspace ID in the environment:
 

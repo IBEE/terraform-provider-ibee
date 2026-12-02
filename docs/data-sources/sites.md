@@ -24,4 +24,5 @@ data "ibee_sites" "all" {}
 | `sites` | `list(object)` | Read-only |  |
 | `sites.available` | `bool` | Read-only |  |
 | `sites.name` | `string` | Read-only |  |
+| `sites.site_code` | `string` | Read-only | Short site code, when the catalog has one. ibee_kubernetes_plans lists site codes. |
 | `sites.site_id` | `string` | Read-only |  |
