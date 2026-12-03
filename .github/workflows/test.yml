@@ -17,6 +17,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      # The restored cache keeps its old file times, and Go deletes entries unused
+      # for five days at the end of the first go command, so go vet would evict
+      # everything the race tests need. A fresh trim.txt skips that for this job.
+      - name: Keep the restored Go build cache
+        run: mkdir -p "$(go env GOCACHE)" && date +%s > "$(go env GOCACHE)/trim.txt"
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ matrix.terraform }}
