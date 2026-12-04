@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: IBEE Solutions API
-  version: 0.16.0
+  version: 0.18.0
   description: 'Public API reference for IBEE Solutions.
 
 
@@ -67,6 +67,11 @@ tags:
   description: Deploy and manage GPU-accelerated virtual machines.
   x-fern-display-name: GPU VMs
   x-displayName: GPU VMs
+- name: VpuVms
+  description: Deploy and manage VMs with a video processing unit (VPU) card for video
+    transcoding.
+  x-fern-display-name: VPU VMs
+  x-displayName: VPU VMs
 - name: Billing
   description: Read the organization's billing state and top up its wallet. Billing,
     wallet and quotas belong to the organization, across its workspaces.
@@ -78,6 +83,12 @@ tags:
     Kubernetes API, not this API.
   x-fern-display-name: Kubernetes
   x-displayName: Kubernetes
+- name: ApiTokens
+  description: Create, list, read and revoke the organization's platform API tokens
+    with an API token. A new token never gets more access than the token that creates
+    it.
+  x-fern-display-name: API Tokens
+  x-displayName: API Tokens
 security:
 - IbeeApiToken: []
 paths:
@@ -4769,6 +4780,324 @@ paths:
                 $ref: '#/components/schemas/Error'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api-tokens:
+    get:
+      tags:
+      - ApiTokens
+      summary: List API tokens
+      description: 'Lists the platform API tokens of the calling token''s owner in
+        its organization, newest first, including revoked and expired ones. Token
+        values are never returned. Requires scope: api-tokens.read.'
+      operationId: listApiTokens
+      x-fern-sdk-group-name: apiTokens
+      x-fern-sdk-method-name: list
+      x-ibee-required-scope: api-tokens.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        '200':
+          description: Tokens returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiTokenList'
+              example:
+                items:
+                - id: cred_7f3a9c2e
+                  name: ci-deploy
+                  description: GitHub Actions deploys
+                  scopes:
+                  - vm.read
+                  - vm.write
+                  workspace_scope: selected
+                  workspace_ids:
+                  - '907479'
+                  status: active
+                  token_prefix: ibee_prod_key_ab12
+                  expires_at: '2027-06-30T00:00:00Z'
+                  last_used_at: null
+                  created_at: '2026-12-02T10:00:00Z'
+                total: 1
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    post:
+      tags:
+      - ApiTokens
+      summary: Create an API token
+      description: 'Creates a platform API token in the calling token''s organization,
+        owned by the same person, and returns its value once in `token`. The new token
+        never gets more access than the calling token: every scope in `scopes` must
+        be one the calling token holds (403 `scope_not_held`); `workspace_ids` must
+        be workspaces the calling token can reach, and a token limited to some workspaces
+        cannot create one for every workspace (403 `workspace_not_held`); `expires_at`
+        cannot be later than the calling token''s expiry (403 `expiry_exceeds_parent`).
+        Leave out `workspace_ids` to get the calling token''s workspaces and `expires_at`
+        to get its expiry. The token''s user must still be an Owner or Admin of the
+        organization, identity-verified, and the organization must not be restricted,
+        as for a token created in the portal. Requires scope: api-tokens.write.'
+      operationId: createApiToken
+      x-fern-sdk-group-name: apiTokens
+      x-fern-sdk-method-name: create
+      x-ibee-required-scope: api-tokens.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiTokenCreateRequest'
+            example:
+              name: ci-deploy
+              description: GitHub Actions deploys
+              scopes:
+              - vm.read
+              - vm.write
+              workspace_ids:
+              - '907479'
+              expires_at: '2027-06-30T00:00:00Z'
+      responses:
+        '201':
+          description: Token created. `token` is shown only in this answer and cannot
+            be read again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiTokenCreated'
+              example:
+                id: cred_7f3a9c2e
+                name: ci-deploy
+                description: GitHub Actions deploys
+                scopes:
+                - vm.read
+                - vm.write
+                workspace_scope: selected
+                workspace_ids:
+                - '907479'
+                status: active
+                token_prefix: ibee_prod_key_ab12
+                expires_at: '2027-06-30T00:00:00Z'
+                last_used_at: null
+                created_at: '2026-12-02T10:00:00Z'
+                token: ibee_prod_key_ab12cd34ef56.Xy9kQ2mN7pL4rT8v
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'The calling token may not create this token. Escalation refusals:
+            `scope_not_held` (a scope in `scopes` is not held by the calling token),
+            `workspace_not_held` (a workspace in `workspace_ids`, or every workspace,
+            is outside the calling token''s workspaces) and `expiry_exceeds_parent`
+            (`expires_at` is later than the calling token''s expiry). Also the gateway''s
+            codes, such as `insufficient_scope` (with `required_scope: api-tokens.write`)
+            and `principal_permission_denied` (the token''s user is no longer an Owner
+            or Admin of the organization), and on writes `organization_restricted`
+            and `verification_required`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: scope_not_held
+                message: The new token asks for scopes the calling token does not
+                  hold.
+                request_id: req_4b1d7e
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '422':
+          description: '`validation_error`: the body is not JSON, `name` is empty
+            or longer than 100 characters, `description` is longer than 500 characters,
+            `scopes` is empty or names an unknown scope (see `GET /api-token-scopes`),
+            or `expires_at` is not an RFC 3339 time in the future.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api-tokens/{token_id}:
+    get:
+      tags:
+      - ApiTokens
+      summary: Get an API token
+      description: 'Returns one platform API token of the calling token''s owner,
+        without its value. 404 when the ID is unknown or belongs to another person
+        or organization. Requires scope: api-tokens.read.'
+      operationId: getApiToken
+      x-fern-sdk-group-name: apiTokens
+      x-fern-sdk-method-name: get
+      x-ibee-required-scope: api-tokens.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ApiTokenId'
+      responses:
+        '200':
+          description: Token returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiToken'
+              example:
+                id: cred_7f3a9c2e
+                name: ci-deploy
+                description: GitHub Actions deploys
+                scopes:
+                - vm.read
+                - vm.write
+                workspace_scope: selected
+                workspace_ids:
+                - '907479'
+                status: active
+                token_prefix: ibee_prod_key_ab12
+                expires_at: '2027-06-30T00:00:00Z'
+                last_used_at: '2026-12-02T11:30:00Z'
+                created_at: '2026-12-02T10:00:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    delete:
+      tags:
+      - ApiTokens
+      summary: Revoke an API token
+      description: 'Revokes a platform API token of the calling token''s owner. It
+        stops working on its next call and cannot be restored; it stays listed with
+        `status: revoked`. A token may revoke itself. Revoking an already revoked
+        token answers 200 with the same shape. 404 when the ID is unknown or belongs
+        to another person or organization. Requires scope: api-tokens.write.'
+      operationId: deleteApiToken
+      x-fern-sdk-group-name: apiTokens
+      x-fern-sdk-method-name: delete
+      x-ibee-required-scope: api-tokens.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ApiTokenId'
+      responses:
+        '200':
+          description: Token revoked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiTokenRevoked'
+              example:
+                id: cred_7f3a9c2e
+                status: revoked
+                revoked_at: '2026-12-02T12:00:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api-token-scopes:
+    get:
+      tags:
+      - ApiTokens
+      summary: List API token scopes
+      description: 'Lists every scope a platform API token can hold, with what it
+        allows. A token you create can only get scopes the calling token holds. Requires
+        scope: api-tokens.read.'
+      operationId: listApiTokenScopes
+      x-fern-sdk-group-name: apiTokens
+      x-fern-sdk-method-name: listScopes
+      x-ibee-required-scope: api-tokens.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        '200':
+          description: Scopes returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiTokenScopeList'
+              example:
+                items:
+                - scope: vm.read
+                  description: View Cloud and GPU VMs.
+                - scope: vm.write
+                  description: Create, change and delete Cloud and GPU VMs.
+                - scope: api-tokens.read
+                  description: List and read API tokens. Never returns token values.
+                - scope: api-tokens.write
+                  description: Create and revoke API tokens, never with more access
+                    than the calling token.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
   /compute/sites:
     get:
       tags:
@@ -4822,7 +5151,10 @@ paths:
 
           - `cloud`
 
-          - `gpu`'
+          - `gpu`
+
+          - `vpu`: VPU plans are sold hourly only, and are listed hourly unless you
+          ask otherwise.'
         in: query
         required: true
         schema:
@@ -4846,9 +5178,10 @@ paths:
       - name: billing_interval
         description: 'Billing period to quote prices for.
 
-          - `HOURLY`
+          - `HOURLY`: the default for `vm_type=vpu`.
 
-          - `MONTHLY` (default)'
+          - `MONTHLY`: the default for `cloud` and `gpu`. VPU has no monthly plans,
+          so `vm_type=vpu` with `MONTHLY` lists none.'
         in: query
         required: false
         schema:
@@ -4920,7 +5253,9 @@ paths:
 
           - `cloud`
 
-          - `gpu`'
+          - `gpu`
+
+          - `vpu`: the Ubuntu images the portal offers for VPU VMs.'
         in: query
         required: true
         schema:
@@ -11195,6 +11530,1715 @@ paths:
           $ref: '#/components/responses/ContentTooLarge'
         '502':
           $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms:
+    get:
+      tags:
+      - VpuVms
+      summary: List VPU VMs
+      description: 'Returns every VPU VM in the workspace in one answer, as the portal''s
+        VPU VMs page lists them; there is no paging. Requires scope: vm.read.'
+      operationId: listVpuVms
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        '200':
+          description: VPU VMs returned successfully.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/VpuVm'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+    post:
+      tags:
+      - VpuVms
+      summary: Create a VPU VM
+      description: 'Creates a VM with one dedicated video processing unit (VPU) card.
+        Take `site_id`, `plan_id`, `billing_catalog` and the plan''s `cpu`, `ram_mb`,
+        `disk_gb` and `vpu_model` from `GET /compute/plans?vm_type=vpu&billing_interval=HOURLY`,
+        and `template_id` from `GET /compute/images?vm_type=vpu`. VPU VMs are billed
+        hourly only, run Linux, and get one card of the plan''s model; a create that
+        doesn''t match the plan answers 422, and one whose plan isn''t sold at the
+        site answers 409. Your plan tier sets how many VPU VMs you can run; a create
+        past it is refused. Returns an operation you can poll for status. Asynchronous:
+        the response carries `operation_id`; poll `GET /compute/operations/{operation_id}`
+        until `status` is `succeeded`, `failed`, `cancelled` or `timed_out`. If you
+        received an `operation_id`, poll its status. If the create response was lost,
+        repeat the identical request body with the original `X-Idempotency-Key` to
+        recover the same operation. Keep the same body and key while the outcome is
+        uncertain; a new key starts a separate create. Requires scope: vm.write.'
+      operationId: createVpuVm
+      x-ibee-required-scope: vm.write
+      x-ibee-billing-admission: required
+      x-ibee-billing-sku-source: compute-plan
+      x-ibee-billing-sku: plan_id
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateVpuVmRequest'
+      responses:
+        '202':
+          description: VM creation accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '402':
+          $ref: '#/components/responses/PaymentRequired'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}:
+    get:
+      tags:
+      - VpuVms
+      summary: Get a VPU VM
+      description: 'Returns a single VPU VM. Requires scope: vm.read.'
+      operationId: getVpuVm
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      responses:
+        '200':
+          description: VPU VM returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VpuVm'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+    delete:
+      tags:
+      - VpuVms
+      summary: Delete a VPU VM
+      description: 'Deletes a VPU VM. Returns an operation you can poll for status.
+        A VM with an automatically assigned public IP needs `public_ip_action` in
+        the body. If the VM''s IP is already a Reserved IP, send no body: `release`
+        and `reserve` are both refused with 400. The IP stays in the workspace and
+        keeps billing until you release it from Reserved IPs. Asynchronous: the response
+        carries `operation_id`; poll `GET /compute/operations/{operation_id}` until
+        `status` is `succeeded`, `failed`, `cancelled` or `timed_out`. If your client
+        times out, read the status; never resubmit the request. Requires scope: vm.write.'
+      operationId: deleteVpuVm
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VmDeleteRequest'
+            example:
+              public_ip_action: release
+      responses:
+        '202':
+          description: VM deletion accepted. The `deletion` object says the deletion
+            has started (`state` ends in `-ing`) and `check` names the read that answers
+            404 once it is gone.
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/OperationAccepted'
+                - $ref: '#/components/schemas/DeletionAnswer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/actions/start:
+    post:
+      tags:
+      - VpuVms
+      summary: Start a VPU VM
+      description: 'Starts a stopped VPU VM. Asynchronous: the response carries `operation_id`;
+        poll `GET /compute/operations/{operation_id}` until `status` is `succeeded`,
+        `failed`, `cancelled` or `timed_out`. If your client times out, read the status;
+        never resubmit the request. Requires scope: vm.write.'
+      operationId: startVpuVm
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PowerActionRequest'
+      responses:
+        '202':
+          description: VM start accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/actions/stop:
+    post:
+      tags:
+      - VpuVms
+      summary: Stop a VPU VM
+      description: 'Stops a running VPU VM. Asynchronous: the response carries `operation_id`;
+        poll `GET /compute/operations/{operation_id}` until `status` is `succeeded`,
+        `failed`, `cancelled` or `timed_out`. If your client times out, read the status;
+        never resubmit the request. Requires scope: vm.write.'
+      operationId: stopVpuVm
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PowerActionRequest'
+      responses:
+        '202':
+          description: VM stop accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/actions/reboot:
+    post:
+      tags:
+      - VpuVms
+      summary: Reboot a VPU VM
+      description: 'Reboots a VPU VM. Asynchronous: the response carries `operation_id`;
+        poll `GET /compute/operations/{operation_id}` until `status` is `succeeded`,
+        `failed`, `cancelled` or `timed_out`. If your client times out, read the status;
+        never resubmit the request. Requires scope: vm.write.'
+      operationId: rebootVpuVm
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PowerActionRequest'
+      responses:
+        '202':
+          description: VM reboot accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/metrics:
+    get:
+      tags:
+      - VpuVms
+      summary: Get VPU VM metrics
+      description: 'Returns current resource-usage metrics for a VPU VM. Requires
+        scope: vm.read.'
+      operationId: getVpuVmMetrics
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      responses:
+        '200':
+          description: VM metrics returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VmMetrics'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/actions/access:
+    patch:
+      tags:
+      - VpuVms
+      summary: Update VPU VM access settings
+      description: 'Adds or removes SSH keys, resets the Linux user password, or changes
+        SSH password authentication on a VPU VM without rebooting it or interrupting
+        running workloads. Asynchronous: the response carries `operation_id`; poll
+        `GET /compute/operations/{operation_id}` until `status` is `succeeded`, `failed`,
+        `cancelled` or `timed_out`. If your client times out, read the status; never
+        resubmit the request. Requires scope: vm.write.'
+      operationId: updateVpuVmAccess
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VmAccessUpdateRequest'
+      responses:
+        '202':
+          description: Access update accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/actions/attach-volume:
+    post:
+      tags:
+      - VpuVms
+      summary: Attach a volume to a VPU VM
+      description: 'Attaches a persistent block storage volume to a VPU VM, for media
+        files and working data. Asynchronous: the response carries `operation_id`;
+        poll `GET /compute/operations/{operation_id}` until `status` is `succeeded`,
+        `failed`, `cancelled` or `timed_out`. If your client times out, read the status;
+        never resubmit the request. Requires scope: vm.write.'
+      operationId: attachVpuVmVolume
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VmAttachVolumeRequest'
+      responses:
+        '202':
+          description: Volume attachment accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/actions/detach-volume:
+    post:
+      tags:
+      - VpuVms
+      summary: Detach a volume from a VPU VM
+      description: 'Detaches a persistent block storage volume from a VPU VM. Stop
+        jobs using it and unmount its filesystem in the guest first unless force is
+        used. Asynchronous: the response carries `operation_id`; poll `GET /compute/operations/{operation_id}`
+        until `status` is `succeeded`, `failed`, `cancelled` or `timed_out`. If your
+        client times out, read the status; never resubmit the request. Requires scope:
+        vm.write.'
+      operationId: detachVpuVmVolume
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VmDetachVolumeRequest'
+      responses:
+        '202':
+          description: Volume detachment accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/metrics/timeseries:
+    get:
+      tags:
+      - VpuVms
+      summary: Get VPU VM metric timeseries
+      description: 'Returns rolled-up metric series for a VPU VM over a supported
+        time range. Requires scope: vm.read.'
+      operationId: getVpuVmMetricsTimeseries
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      - name: range
+        description: 'Time window to return, ending now.
+
+          - `30m`
+
+          - `1h`
+
+          - `6h`
+
+          - `24h`
+
+          - `7d`
+
+
+          Default `1h`.'
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - 30m
+          - 1h
+          - 6h
+          - 24h
+          - 7d
+          default: 1h
+      responses:
+        '200':
+          description: VM metric timeseries returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VmMetricsTimeseries'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/metrics/bandwidth:
+    get:
+      tags:
+      - VpuVms
+      summary: Get VPU VM monthly bandwidth
+      description: 'Returns a VPU VM''s received and transmitted byte totals for a
+        calendar month. Requires scope: vm.read.'
+      operationId: getVpuVmBandwidth
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      - name: month
+        description: Calendar month to report, as `YYYY-MM` (for example `2026-08`).
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]{4}-(0[1-9]|1[0-2])$
+          example: 2026-08
+      responses:
+        '200':
+          description: VM bandwidth summary returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VmBandwidthSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/snapshots:
+    post:
+      tags:
+      - VpuVms
+      summary: Create a VPU VM snapshot
+      description: 'Creates a recovery snapshot of a VPU VM''s root disk, all attached
+        disks, or selected data disks. Requires scope: vm.write.'
+      operationId: createVpuVmSnapshot
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SnapshotCreateRequest'
+      responses:
+        '200':
+          description: Snapshot created or queued successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotSet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '402':
+          $ref: '#/components/responses/PaymentRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+    get:
+      tags:
+      - VpuVms
+      summary: List VPU VM snapshots
+      description: 'Lists recovery snapshots for one VPU VM. Requires scope: vm.read.'
+      operationId: listVpuVmSnapshots
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/Limit'
+      - name: offset
+        description: Number of items to skip before the first returned item. Default
+          0.
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      - name: search
+        description: Return only snapshot sets whose name contains this text.
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Snapshots returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotSetList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vm-snapshots/{snapshot_set_id}/actions/restore:
+    post:
+      tags:
+      - VpuVms
+      summary: Restore a VPU VM snapshot
+      description: 'Restores a VPU VM snapshot by replacing the VM, creating a new
+        VPU VM, or restoring a single volume. A new VPU VM must run Linux on an hourly
+        VPU plan of the same `vpu_model`, with `target_cpu`, `target_ram_mb` and `target_disk_gb`
+        equal to that plan (otherwise 422); it gets a free card of that model, and
+        409 means none is free at the site. Asynchronous: the response carries `restore_id`;
+        poll the restore status read until `status` is `succeeded`, `failed` or `cancelled`.
+        If your client times out, read the status; never resubmit. Requires scope:
+        vm.write.'
+      operationId: restoreVpuVmSnapshot
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/SnapshotSetId'
+      - name: vm_id
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+        description: Source VPU VM ID for the snapshot.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SnapshotRestoreRequest'
+      responses:
+        '200':
+          description: Snapshot restore started successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryRestore'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vm-snapshots:
+    get:
+      tags:
+      - VpuVms
+      summary: List VPU VM snapshots in the workspace
+      description: 'Lists snapshot sets of every VPU VM in the workspace, as the portal''s
+        Snapshots page does. Requires scope: vm.read.'
+      operationId: listAllVpuVmSnapshots
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - name: limit
+        description: Maximum number of snapshot sets to return (1-500). Default 100.
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      - name: offset
+        description: Number of items to skip before the first returned item. Default
+          0.
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      - name: search
+        description: Return only snapshot sets whose fields contain this text.
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Snapshot sets returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotSetList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vm-snapshots/{snapshot_set_id}:
+    get:
+      tags:
+      - VpuVms
+      summary: Get a VPU VM snapshot
+      description: 'Returns one workspace-owned VPU VM snapshot set. Requires scope:
+        vm.read.'
+      operationId: getVpuVmSnapshot
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/SnapshotSetId'
+      responses:
+        '200':
+          description: Snapshot returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotSet'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+    delete:
+      tags:
+      - VpuVms
+      summary: Delete a VPU VM snapshot
+      description: 'Deletes a VPU VM snapshot set when no restore is running. Requires
+        scope: vm.write.'
+      operationId: deleteVpuVmSnapshot
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/SnapshotSetId'
+      responses:
+        '200':
+          description: Snapshot deleted successfully.
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/SnapshotDeleteResult'
+                - $ref: '#/components/schemas/DeletionAnswer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vm-snapshots/restores/{restore_id}:
+    get:
+      tags:
+      - VpuVms
+      summary: Get a VPU VM snapshot restore
+      description: 'Returns the current status of a VPU VM snapshot restore. Requires
+        scope: vm.read.'
+      operationId: getVpuVmSnapshotRestore
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/RestoreId'
+      responses:
+        '200':
+          description: Snapshot restore status returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryRestore'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/backups/policy:
+    get:
+      tags:
+      - VpuVms
+      summary: Get a VPU VM backup policy
+      description: 'Returns a VPU VM''s effective automated backup policy, including
+        whether backups are disabled. Requires scope: vm.read.'
+      operationId: getVpuVmBackupPolicy
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      responses:
+        '200':
+          description: Backup policy returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupPolicy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+    patch:
+      tags:
+      - VpuVms
+      summary: Update a VPU VM backup policy
+      description: 'Updates a VPU VM''s automated backup schedule and retention settings.
+        Requires scope: vm.write.'
+      operationId: updateVpuVmBackupPolicy
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BackupPolicyUpdateRequest'
+      responses:
+        '200':
+          description: Backup policy updated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/backups/enable:
+    post:
+      tags:
+      - VpuVms
+      summary: Enable VPU VM backups
+      description: 'Turns on automated backups for a VPU VM and creates its backup
+        policy. Requires scope: vm.write.'
+      operationId: enableVpuVmBackups
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BackupPolicyEnableRequest'
+      responses:
+        '200':
+          description: Backups enabled successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/backups/disable:
+    post:
+      tags:
+      - VpuVms
+      summary: Disable VPU VM backups
+      description: 'Stops future automated backups for a VPU VM without deleting existing
+        recovery points. Send an empty JSON object body (`{}`); the virtualization
+        engine rejects a request with no body. Requires scope: vm.write.'
+      operationId: disableVpuVmBackups
+      x-fern-examples:
+      - path-parameters:
+          vm_id: vpu-5b8e1a3c
+        query-parameters:
+          workspace_id: '710995'
+        request: {}
+        response:
+          body:
+            organization_id: org-4f2a9c1b
+            workspace_id: '710995'
+            policy_id: bkp-pol-1c9e4a2d
+            vm_id: vpu-5b8e1a3c
+            enabled: false
+            schedule:
+              frequency: daily
+              timezone: Asia/Kolkata
+              hour: 2
+              minute: 0
+              window_minutes: 60
+            retention_days: 7
+            full_backup_interval_days: 7
+            incremental_enabled: true
+            storage_backend: BACKUP-STD
+            created_at: '2026-10-01T02:00:00Z'
+            updated_at: '2026-10-29T09:15:00Z'
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      requestBody:
+        description: Optional. Send an empty JSON object; the virtualization engine
+          rejects a request with no body.
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: Backups disabled successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/backups/runs:
+    get:
+      tags:
+      - VpuVms
+      summary: List VPU VM recovery points
+      description: 'Lists the finished, successful backup runs (usable recovery points)
+        of one VPU VM, newest first. A run being deleted shows `status: deleting`.
+        Queued, running, failed and cancelled runs are not listed: read a run by ID
+        with `GET /compute/vpu-vm-backups/runs/{run_id}` to see those states. The
+        backup policy''s `last_status` shows how the latest finished run ended. Requires
+        scope: vm.read.'
+      operationId: listVpuVmBackupRuns
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/Limit'
+      - name: offset
+        description: Number of items to skip before the first returned item. Default
+          0.
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      - name: search
+        description: Return only backup runs whose fields contain this text.
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Backup runs returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupRunList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+    post:
+      tags:
+      - VpuVms
+      summary: Start a VPU VM backup now
+      description: 'Queues a manual backup using the VM''s enabled backup policy.
+        When billing_catalog is omitted, the policy''s stored catalog is used. Poll
+        the returned run_id until the backup succeeds or fails. Requires scope: vm.write.'
+      operationId: createVpuVmBackupRun
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ManualBackupRunRequest'
+            example:
+              requested_by: api
+      responses:
+        '200':
+          description: Backup queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vms/{vm_id}/backups/actions/restore:
+    post:
+      tags:
+      - VpuVms
+      summary: Restore a VPU VM backup
+      description: 'Restores a VPU VM backup recovery point by replacing the VM, creating
+        a new VPU VM, or restoring a single volume. A new VPU VM must run Linux on
+        an hourly VPU plan of the same `vpu_model`, with `target_cpu`, `target_ram_mb`
+        and `target_disk_gb` equal to that plan (otherwise 422); it gets a free card
+        of that model, and 409 means none is free at the site. Asynchronous: the response
+        carries `restore_id`; poll the restore status read until `status` is `succeeded`,
+        `failed` or `cancelled`. If your client times out, read the status; never
+        resubmit. Requires scope: vm.write.'
+      operationId: restoreVpuVmBackup
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/VmId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BackupRestoreRequest'
+      responses:
+        '200':
+          description: Backup restore started successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryRestore'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vm-backups/runs:
+    get:
+      tags:
+      - VpuVms
+      summary: List VPU VM backup runs in the workspace
+      description: 'Lists the finished, successful backup runs (usable recovery points)
+        of every VPU VM in the workspace, newest first, as the portal''s Backups page
+        does. A run being deleted shows `status: deleting`. Queued, running, failed
+        and cancelled runs are not listed: read a run by ID with `GET /compute/vpu-vm-backups/runs/{run_id}`
+        to see those states. Filter by `vm_id` or `status`. Requires scope: vm.read.'
+      operationId: listAllVpuVmBackupRuns
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - name: vm_id
+        description: Return only runs of this VM.
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+      - name: status
+        description: Return only runs in these states. Repeat the parameter for several
+          states. Only `succeeded` and `deleting` can match; any other state returns
+          an empty list.
+        in: query
+        required: false
+        style: form
+        explode: true
+        schema:
+          type: array
+          items:
+            $ref: '#/components/schemas/BackupStatus'
+      - $ref: '#/components/parameters/Limit'
+      - name: offset
+        description: Number of items to skip before the first returned item. Default
+          0.
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      - name: search
+        description: Return only backup runs whose fields contain this text.
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Backup runs returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupRunList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vm-backups/runs/{run_id}:
+    get:
+      tags:
+      - VpuVms
+      summary: Get a VPU VM backup run
+      description: 'Returns one workspace-owned VPU VM backup run or recovery point.
+        Requires scope: vm.read.'
+      operationId: getVpuVmBackupRun
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/BackupRunId'
+      responses:
+        '200':
+          description: Backup run returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+    delete:
+      tags:
+      - VpuVms
+      summary: Delete a VPU VM backup run
+      description: 'Deletes one backup run and its recovery point, as the portal''s
+        Backups page does. Requires scope: vm.write.'
+      operationId: deleteVpuVmBackupRun
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/BackupRunId'
+      responses:
+        '202':
+          description: Deletion accepted. GET returns status deleting until cleanup
+            completes, then 404. The `deletion` object says the deletion has started
+            (`state` ends in `-ing`) and `check` names the read that answers 404 once
+            it is gone.
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - status
+                  - run_id
+                  properties:
+                    status:
+                      type: string
+                      enum:
+                      - deleting
+                    run_id:
+                      type: string
+                    recovery_point_id:
+                      type: string
+                      nullable: true
+                - $ref: '#/components/schemas/DeletionAnswer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vm-backups/restores/{restore_id}:
+    get:
+      tags:
+      - VpuVms
+      summary: Get a VPU VM backup restore
+      description: 'Returns the current status of a VPU VM backup restore. Requires
+        scope: vm.read.'
+      operationId: getVpuVmBackupRestore
+      x-ibee-required-scope: vm.read
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/RestoreId'
+      responses:
+        '200':
+          description: Backup restore status returned successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryRestore'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /compute/vpu-vm-backups/restores/{restore_id}/actions/cancel:
+    post:
+      tags:
+      - VpuVms
+      summary: Cancel a queued VPU VM backup restore
+      description: 'Cancels a restore only while it is queued and has not started.
+        A running restore is refused with 409. Repeating a successful cancellation
+        returns the cancelled restore. Requires scope: vm.write.'
+      operationId: cancelVpuVmBackupRestore
+      x-ibee-required-scope: vm.write
+      x-ibee-gateway-status: ready
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/RestoreId'
+      responses:
+        '200':
+          description: Restore cancelled before execution.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryRestore'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
   /kubernetes/plans:
     get:
       tags:
@@ -11455,6 +13499,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/KubernetesClusterDeletePreview'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/resources:
+    get:
+      tags:
+      - Kubernetes
+      summary: List a Kubernetes cluster's resources
+      description: 'What the cluster''s workers use, as the portal''s Resources tab
+        shows it: the VPC, subnet, NAT gateway and firewall group (`created_for_cluster`
+        tells which a cluster delete may remove), and the block storage volumes created
+        for the cluster''s PersistentVolumeClaims. Each part is read on its own, so
+        one service being down hides only its part: `network_details` is false when
+        the network rows carry IDs only, and `volumes` is null when the volumes couldn''t
+        be read. Load balancers the cluster''s Services create carry `kubernetes_uid`
+        as their owner. Requires scope: kubernetes.read.'
+      operationId: getKubernetesClusterResources
+      x-ibee-required-scope: kubernetes.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesClusterResources'
         '404':
           $ref: '#/components/responses/NotFound'
         '401':
@@ -11873,6 +13962,14 @@ components:
       schema:
         type: string
         minLength: 1
+    ApiTokenId:
+      name: token_id
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+      description: The API token's ID (`id` in its answers).
     AccessKeyId:
       name: access_key_id
       in: path
@@ -12349,11 +14446,14 @@ components:
 
         - `cloud`: general-purpose cloud VM.
 
-        - `gpu`: VM with attached GPUs.'
+        - `gpu`: VM with attached GPUs.
+
+        - `vpu`: VM with one video processing unit (VPU) card.'
       type: string
       enum:
       - cloud
       - gpu
+      - vpu
     BillingInterval:
       description: 'Billing period a price is quoted for.
 
@@ -12503,6 +14603,207 @@ components:
           type: string
           format: date-time
           nullable: true
+    ApiTokenCreateRequest:
+      description: Body of `POST /api-tokens`. The new token never gets more access
+        than the calling token.
+      type: object
+      required:
+      - name
+      - scopes
+      properties:
+        name:
+          description: What will use the token, for example `ci-deploy`.
+          type: string
+          minLength: 1
+          maxLength: 100
+          example: ci-deploy
+        description:
+          description: Optional note about the token.
+          type: string
+          maxLength: 500
+          example: GitHub Actions deploys
+        scopes:
+          description: Scopes to grant, from `GET /api-token-scopes`. Each one must
+            be held by the calling token.
+          type: array
+          minItems: 1
+          items:
+            type: string
+          example:
+          - vm.read
+          - vm.write
+        workspace_ids:
+          description: 'Workspaces the token may use. Leave out (or send an empty
+            list) for the calling token''s workspaces: every workspace when the calling
+            token has every workspace. Each one must be reachable by the calling token.'
+          type: array
+          items:
+            type: string
+          example:
+          - '907479'
+        expires_at:
+          description: When the token stops working (RFC 3339). Leave out for the
+            calling token's expiry, or no expiry when the calling token has none.
+            Never later than the calling token's expiry.
+          type: string
+          format: date-time
+          example: '2027-06-30T00:00:00Z'
+    ApiToken:
+      description: A platform API token, without its value.
+      type: object
+      required:
+      - id
+      - name
+      - scopes
+      - workspace_scope
+      - workspace_ids
+      - status
+      - created_at
+      properties:
+        id:
+          description: The token's ID (its credential ID). Not secret.
+          type: string
+          example: cred_7f3a9c2e
+        name:
+          description: The token's name.
+          type: string
+          example: ci-deploy
+        description:
+          description: The token's note, if any.
+          type: string
+          nullable: true
+          example: GitHub Actions deploys
+        scopes:
+          description: The scopes the token holds.
+          type: array
+          items:
+            type: string
+          example:
+          - vm.read
+          - vm.write
+        workspace_scope:
+          description: '`all`: every workspace of the organization, including ones
+            created later. `selected`: only `workspace_ids`.'
+          type: string
+          enum:
+          - all
+          - selected
+          example: selected
+        workspace_ids:
+          description: The workspaces the token may use; empty when `workspace_scope`
+            is `all`.
+          type: array
+          items:
+            type: string
+          example:
+          - '907479'
+        status:
+          description: '`active`, `revoked`, or `expired` (active but past `expires_at`).'
+          type: string
+          enum:
+          - active
+          - revoked
+          - expired
+          example: active
+        token_prefix:
+          description: The start of the token, to recognise it. Never the secret part.
+          type: string
+          example: ibee_prod_key_ab12
+        expires_at:
+          description: When the token stops working, or null when it does not expire.
+          type: string
+          format: date-time
+          nullable: true
+          example: '2027-06-30T00:00:00Z'
+        last_used_at:
+          description: The last time a call with the token was allowed, or null.
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          description: When the token was created.
+          type: string
+          format: date-time
+          example: '2026-12-02T10:00:00Z'
+    ApiTokenCreated:
+      description: A new platform API token with its value, returned once by `POST
+        /api-tokens`.
+      allOf:
+      - $ref: '#/components/schemas/ApiToken'
+      - type: object
+        required:
+        - token
+        properties:
+          token:
+            description: 'The token to send as `Authorization: Bearer <token>`. Shown
+              only in this answer; store it straight away.'
+            type: string
+            example: ibee_prod_key_ab12cd34ef56.Xy9kQ2mN7pL4rT8v
+    ApiTokenList:
+      description: Platform API tokens returned by `GET /api-tokens`.
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          description: The tokens, newest first.
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiToken'
+        total:
+          description: How many tokens there are.
+          type: integer
+          example: 1
+    ApiTokenRevoked:
+      description: The answer of `DELETE /api-tokens/{token_id}`. The same on a token
+        that was already revoked.
+      type: object
+      required:
+      - id
+      - status
+      - revoked_at
+      properties:
+        id:
+          description: The revoked token's ID.
+          type: string
+          example: cred_7f3a9c2e
+        status:
+          type: string
+          enum:
+          - revoked
+          example: revoked
+        revoked_at:
+          description: When the token was revoked.
+          type: string
+          format: date-time
+          example: '2026-12-02T12:00:00Z'
+    ApiTokenScope:
+      description: A scope a platform API token can hold.
+      type: object
+      required:
+      - scope
+      - description
+      properties:
+        scope:
+          description: The scope name, for example `vm.read`.
+          type: string
+          example: vm.read
+        description:
+          description: What the scope allows.
+          type: string
+          example: View Cloud and GPU VMs.
+    ApiTokenScopeList:
+      description: Scopes returned by `GET /api-token-scopes`.
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          description: Every scope a token can hold.
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiTokenScope'
     ComputeSiteList:
       description: Sites returned by `GET /compute/sites`.
       type: object
@@ -12521,7 +14822,7 @@ components:
           minimum: 0
     ComputePlan:
       description: 'A billable compute plan: the vCPU, memory, root-disk and (for
-        GPU plans) GPU shape, with its catalog price.'
+        GPU and VPU plans) accelerator shape, with its catalog price.'
       type: object
       required:
       - plan_id
@@ -12575,6 +14876,18 @@ components:
           type: number
           minimum: 0
           nullable: true
+        vpu_model:
+          description: VPU card model for VPU plans; send it as `vpu_model` when creating
+            a VPU VM. Null for other plans.
+          type: string
+          enum:
+          - quadra-t1u
+          - t408-u2
+          nullable: true
+        vpu_count:
+          description: VPU cards included; 1 for VPU plans, 0 for other plans.
+          type: integer
+          minimum: 0
         selectable:
           description: Whether the catalog has a usable price. This does not indicate
             available compute or GPU capacity; inspect availability separately.
@@ -14875,6 +17188,143 @@ components:
           items:
             type: string
           description: Arbitrary tags for filtering and organization.
+    CreateVpuVmRequest:
+      description: Body for creating a VPU VM. Take `site_id`, `plan_id`, `billing_catalog`
+        and the plan's shape (`cpu`, `ram_mb`, `disk_gb`, `vpu_model`) from `GET /compute/plans?vm_type=vpu&billing_interval=HOURLY`,
+        and `template_id` from `GET /compute/images?vm_type=vpu`. Send the plan's
+        billing_catalog with `billing_interval` set to `HOURLY`; VPU VMs are billed
+        hourly only.
+      type: object
+      required:
+      - name
+      - plan_id
+      - site_id
+      - template_id
+      - os_distro
+      - os_type
+      - cpu
+      - ram_mb
+      - vpu_model
+      - billing_catalog
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: ^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$
+          example: transcode-01
+          description: Display name for the virtual machine.
+        site_id:
+          example: 68b99bd78a8eda32ff3f16ea
+          type: string
+          minLength: 1
+          description: 'Placement site ID from `GET /compute/sites`. Required: the
+            API refuses a create without it (400 `invalid_site_id`). Use the same
+            value when filtering plans and images.'
+        os_distro:
+          type: string
+          example: ubuntu
+          description: Operating system distribution (e.g. ubuntu, centos, debian,
+            rocky).
+        os_type:
+          type: string
+          enum:
+          - linux
+          example: linux
+          description: Operating system family.
+        template_id:
+          type: string
+          example: tmpl_ubuntu_2404_vpu
+          description: VPU template ID from `GET /compute/images?vm_type=vpu`. VPU
+            VMs run Linux only.
+        cpu:
+          type: integer
+          minimum: 1
+          example: 8
+          description: Number of vCPUs.
+        ram_mb:
+          type: integer
+          minimum: 512
+          example: 32768
+          description: RAM in megabytes.
+        disk_gb:
+          type: integer
+          minimum: 10
+          nullable: true
+          example: 200
+          description: Root disk size in gigabytes.
+        vpu_model:
+          type: string
+          enum:
+          - quadra-t1u
+          - t408-u2
+          example: quadra-t1u
+          description: The plan's VPU card model, `included_usage.vpu_model` in the
+            catalog. Must match the plan.
+        vpu_count:
+          type: integer
+          enum:
+          - 1
+          default: 1
+          description: VPU cards to attach. Always 1.
+        plan_id:
+          example: 019f25b7-c1b3-7a9e-bfb9-8c83e323b517
+          type: string
+          description: Billable VPU plan ID returned by the compute catalog.
+        billing_catalog:
+          $ref: '#/components/schemas/ComputeBillingSelection'
+        ssh_key_ids:
+          type: array
+          items:
+            type: string
+          description: SSH key IDs to inject into the VM.
+        ssh_keys:
+          type: array
+          items:
+            type: string
+          description: Inline public SSH keys to install on the VM, in addition to
+            the keys referenced by `ssh_key_ids`.
+        vpc_id:
+          type: string
+          nullable: true
+          description: VPC to launch the VM into. Send it together with `subnet_id`;
+            one without the other is refused. Omit both to launch on the public provider
+            network.
+        subnet_id:
+          type: string
+          nullable: true
+          description: Subnet of `vpc_id` for the VM's VPC NIC. Send it together with
+            `vpc_id`.
+        network_connectivity:
+          type: string
+          enum:
+          - private
+          - nat
+          - public_ip
+          nullable: true
+          description: How the VM reaches the internet. With a VPC it defaults to
+            `private`. Without a VPC it is accepted only as `public_ip` together with
+            `reserved_public_ip_id`, which attaches that Reserved IP on the public
+            provider network. `public_ip` is refused on a `nat_gateway` VPC, and on
+            a `private` VPC it needs `reserved_public_ip_id`.
+        vpc_attachment_mode:
+          type: string
+          enum:
+          - primary
+          default: primary
+          description: 'VPU VMs support only `primary`: with a VPC, the VPC NIC is
+            the VM''s only NIC. `secondary` is refused with 400.'
+        reserved_public_ip_id:
+          type: string
+          nullable: true
+          description: 'Reserved IP to attach at launch. Needs `network_connectivity:
+            public_ip`. Accepted with a VPC or, without one, on the public provider
+            network.'
+        tags:
+          type: array
+          items:
+            type: string
+          description: Arbitrary tags for filtering and organization.
     CloudVm:
       description: A customer-facing cloud VM. Internal host, storage and OVN metadata
         are omitted. The VM identifier is returned as `id`.
@@ -14906,6 +17356,12 @@ components:
           type: string
           nullable: true
           description: OS template or image the VM was created from, as in `GET /compute/images`.
+        managed_by:
+          description: 'What manages the VM; null for a VM you manage yourself. `kubernetes`
+            marks a worker VM of a Kubernetes cluster: start, stop, reboot and delete
+            answer 403 on it, so change the cluster''s node pools instead.'
+          type: string
+          nullable: true
         name:
           description: Display name of the VM.
           type: string
@@ -15042,6 +17498,12 @@ components:
           type: string
           nullable: true
           description: OS template or image the VM was created from, as in `GET /compute/images`.
+        managed_by:
+          description: 'What manages the VM; null for a VM you manage yourself. `kubernetes`
+            marks a worker VM of a Kubernetes cluster: start, stop, reboot and delete
+            answer 403 on it, so change the cluster''s node pools instead.'
+          type: string
+          nullable: true
         name:
           description: Display name of the VM.
           type: string
@@ -15131,6 +17593,159 @@ components:
           type: string
           nullable: true
           example: gpu-a100-1x
+        public_ip:
+          description: Public IPv4 address; null when the VM has none.
+          type: string
+          nullable: true
+          example: 103.149.10.43
+        private_ip:
+          description: Private IPv4 address; null when none is assigned.
+          type: string
+          nullable: true
+          example: 10.0.1.20
+        tags:
+          description: Tags given at creation.
+          type: array
+          items:
+            type: string
+        created_at:
+          description: When the VM was created (ISO 8601).
+          type: string
+          format: date-time
+        updated_at:
+          description: When the VM record was last changed (ISO 8601).
+          type: string
+          format: date-time
+          nullable: true
+    VpuVm:
+      description: A customer-facing VPU VM. Internal host, storage and OVN metadata
+        are omitted. The VM identifier is returned as `id`.
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          description: Unique VM ID.
+          type: string
+          example: vm_vpu_789
+        site_id:
+          type: string
+          nullable: true
+          description: ID of the site the VM runs in, as in `GET /compute/sites`.
+        site_name:
+          type: string
+          nullable: true
+          description: Display name of that site.
+        plan_id:
+          type: string
+          nullable: true
+          description: ID of the compute plan the VM runs on, as in `GET /compute/plans`.
+            Changes after a resize.
+        plan_code:
+          type: string
+          nullable: true
+          description: Code of that plan, for example `PERFORMA-2-4-50`.
+        template_id:
+          type: string
+          nullable: true
+          description: OS template or image the VM was created from, as in `GET /compute/images`.
+        managed_by:
+          description: 'What manages the VM; null for a VM you manage yourself. `kubernetes`
+            marks a worker VM of a Kubernetes cluster: start, stop, reboot and delete
+            answer 403 on it, so change the cluster''s node pools instead.'
+          type: string
+          nullable: true
+        name:
+          description: Display name of the VM.
+          type: string
+          example: transcode-01
+        status:
+          description: 'Lifecycle status of the VM.
+
+            - `pending`: create accepted, not started yet.
+
+            - `creating`, `provisioning`: compute, disk and network resources are
+            being allocated.
+
+            - `configuring`: the guest is being configured (keys, network, cloud-init).
+
+            - `running`: powered on.
+
+            - `starting`: a start is in progress.
+
+            - `stopping`: a stop is in progress.
+
+            - `stopped`: powered off.
+
+            - `rebooting`: a reboot is in progress.
+
+            - `resizing`, `resizing_plan`, `resizing_disk`: a CPU/memory or root-disk
+            change is being applied.
+
+            - `attaching_volume`, `detaching_volume`: a block volume is being attached
+            or detached.
+
+            - `deleting`: a delete is in progress.
+
+            - `deleted`: the VM no longer exists.
+
+            - `error`: the last operation failed; see the operation or events for
+            detail.'
+          type: string
+          enum:
+          - pending
+          - creating
+          - provisioning
+          - configuring
+          - running
+          - starting
+          - stopping
+          - stopped
+          - rebooting
+          - resizing
+          - attaching_volume
+          - detaching_volume
+          - resizing_plan
+          - resizing_disk
+          - deleting
+          - deleted
+          - error
+          example: running
+        cpu:
+          description: vCPUs.
+          type: integer
+          example: 8
+        ram_mb:
+          description: Memory in MB.
+          type: integer
+          example: 32768
+        disk_gb:
+          description: Root disk size in GB.
+          type: integer
+          example: 200
+        os_type:
+          description: 'OS family: `linux` or `windows`.'
+          type: string
+          example: linux
+        os_distro:
+          description: OS distribution, for example `ubuntu`.
+          type: string
+          example: ubuntu
+        vpu_model:
+          description: Model of the VM's VPU card.
+          type: string
+          enum:
+          - quadra-t1u
+          - t408-u2
+          example: quadra-t1u
+        vpu_count:
+          description: VPU cards attached. Always 1.
+          type: integer
+          example: 1
+        plan_name:
+          description: Name of the compute plan the VM runs on.
+          type: string
+          nullable: true
+          example: VPU-QUADRA-T1U-X1-SMALL
         public_ip:
           description: Public IPv4 address; null when the VM has none.
           type: string
@@ -15420,11 +18035,14 @@ components:
         vm_type:
           description: '- `cloud`
 
-            - `gpu`'
+            - `gpu`
+
+            - `vpu`'
           type: string
           enum:
           - cloud
           - gpu
+          - vpu
         power_state:
           description: 'Power state observed on the host when the sample was taken:
             `running`, `stopped`, `paused`, `suspended`, `blocked`, `crashed` or `unknown`.'
@@ -16509,7 +19127,7 @@ components:
           type: string
           nullable: true
           default: cloud
-          description: '`cloud` or `gpu`. Default `cloud`.'
+          description: '`cloud`, `gpu` or `vpu`. Default `cloud`.'
         vm_name:
           type: string
           nullable: true
@@ -20521,6 +23139,111 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/KubernetesDeletableResource'
+        retained_volumes:
+          description: Block storage volumes the cluster's PersistentVolumeClaims
+            created with a `Retain` reclaim policy. A cluster delete keeps them, and
+            they stay billed until you delete them under Block Storage. Left out when
+            there are none.
+          type: array
+          items:
+            $ref: '#/components/schemas/KubernetesDeletableResource'
+    KubernetesClusterResources:
+      description: Everything attached to the cluster. Each part is read on its own,
+        so one service being down hides only its part.
+      type: object
+      required:
+      - kubernetes_uid
+      - network
+      - network_details
+      - volumes
+      properties:
+        kubernetes_uid:
+          description: The Kubernetes cluster's UID. Load balancers the cluster's
+            Services create carry it as their owner. Null when the cluster has no
+            Kubernetes cluster yet or it couldn't be read.
+          type: string
+          nullable: true
+        network:
+          type: array
+          items:
+            $ref: '#/components/schemas/KubernetesNetworkResource'
+        network_details:
+          description: False when the network service couldn't be reached; the `network`
+            rows then carry IDs only.
+          type: boolean
+        volumes:
+          description: Block storage volumes created for the cluster's PersistentVolumeClaims;
+            null when they couldn't be read.
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/KubernetesClusterVolume'
+    KubernetesNetworkResource:
+      description: A network resource the cluster's workers use.
+      type: object
+      required:
+      - kind
+      - id
+      - created_for_cluster
+      properties:
+        kind:
+          type: string
+          enum:
+          - vpc
+          - subnet
+          - nat_gateway
+          - firewall_group
+        id:
+          type: string
+        name:
+          description: Null when the network service couldn't be reached or no longer
+            has the resource.
+          type: string
+          nullable: true
+        cidr:
+          type: string
+          nullable: true
+        public_ip:
+          type: string
+          nullable: true
+        rule_count:
+          description: The firewall group's rule count; null for other kinds.
+          type: integer
+          nullable: true
+        created_for_cluster:
+          description: True when it was made for this cluster, so a cluster delete
+            may remove it. A VPC you chose at create (and its subnet and gateway)
+            is yours, and is false.
+          type: boolean
+    KubernetesClusterVolume:
+      description: A block storage volume created for one of the cluster's PersistentVolumeClaims.
+      type: object
+      required:
+      - id
+      - name
+      - claim_namespace
+      - claim_name
+      - size_gib
+      - state
+      properties:
+        id:
+          description: The block storage volume ID; null until block storage has created
+            it.
+          type: string
+          nullable: true
+        name:
+          type: string
+        claim_namespace:
+          type: string
+        claim_name:
+          type: string
+        size_gib:
+          type: integer
+        state:
+          type: string
+          enum:
+          - creating
+          - created
     KubernetesKubeconfig:
       description: A kubeconfig with administrator access to the cluster. Store it
         like a password.

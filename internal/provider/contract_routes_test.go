@@ -33,7 +33,8 @@ import (
 const contractPath = "../../contract/ibee-cloud.yaml"
 
 // offContract lists routes the provider still calls although the contract has
-// no such operation. It is empty: every route the provider calls is in the contract.
+// no such operation. Keep it empty: add a route here only while the contract
+// catches up, and remove it once the vendored contract has the operation.
 var offContract = []string{}
 
 type routeCall struct{ method, path string }

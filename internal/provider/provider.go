@@ -170,6 +170,7 @@ func (p *ibeeProvider) Resources(_ context.Context) []func() resource.Resource {
 		NewContainerRegistryResource, NewContainerRegistryAccessTokenResource,
 		NewSecretManagerResource, NewSecretManagerSecretResource, NewSecretManagerAppCredentialResource,
 		NewKubernetesClusterResource, NewKubernetesNodePoolResource,
+		NewApiTokenResource,
 	}
 }
 func (p *ibeeProvider) DataSources(_ context.Context) []func() datasource.DataSource {
@@ -178,5 +179,6 @@ func (p *ibeeProvider) DataSources(_ context.Context) []func() datasource.DataSo
 		NewBackupStoragePlansDataSource, NewBlockStoragePlansDataSource,
 		NewContainerRegistriesDataSource, NewLoadBalancerRegionsDataSource,
 		NewKubernetesPlansDataSource, NewKubernetesClusterDataSource, NewKubernetesKubeconfigDataSource,
+		NewApiTokenScopesDataSource,
 	}
 }
