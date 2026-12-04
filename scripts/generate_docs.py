@@ -3,11 +3,16 @@
 
 Requires Go, Terraform >=1.11, Python >=3.9. No IBEE credentials are used.
 Use --check to verify checked-in docs and validate every example configuration.
+An example that also needs another provider (examples/kubernetes uses
+hashicorp/kubernetes) is copied to a temporary directory and initialized there,
+which downloads that provider from the Terraform Registry.
 """
 import argparse
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import tempfile
 
@@ -123,6 +128,16 @@ def main():
                 (work / "main.tf").write_text(PROVIDER_BLOCK + "".join(p.read_text() for p in sorted(directory.glob("*.tf"))))
                 run(["terraform", "validate", "-no-color"], work, env)
                 continue
+            # Provider sources (HOST/NAMESPACE/TYPE or NAMESPACE/TYPE), not CIDRs in firewall rules.
+            sources = set(re.findall(r'source\s*=\s*"((?:[a-z0-9.-]+/)?[a-z0-9-]+/[a-z0-9-]+)"', "".join(p.read_text() for p in directory.glob("*.tf"))))
+            if sources - {"ibee/ibee"}:
+                # Other providers need terraform init; keep its files out of the repository.
+                work = tmp / "examples" / directory.name
+                work.mkdir(parents=True)
+                for path in directory.glob("*.tf"):
+                    shutil.copy(path, work / path.name)
+                run(["terraform", "init", "-backend=false", "-input=false", "-no-color"], work, env)
+                directory = work
             run(["terraform", "validate", "-no-color"], directory, env)
         print(f"{'Checked' if args.check else 'Generated'} {len(expected)} schema pages; validated examples.")
 
