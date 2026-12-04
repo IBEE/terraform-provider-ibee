@@ -6,8 +6,22 @@ on:
 permissions:
   contents: read
 jobs:
+  route-test:
+    if: (github.base_ref == 'main' || github.ref == 'refs/heads/main')
+    permissions: {}
+    uses: relayrunner/actions/.github/workflows/relay.yml@705d718b517db4734bc71c91dfde2d52f55d6a52 # v1
+    with:
+      blacksmith: blacksmith-4vcpu-ubuntu-2404
+      github: ubuntu-24.04
+
   test:
-    runs-on: ubuntu-latest
+    needs: route-test
+    if: >-
+      !cancelled() &&
+      (needs.route-test.result == 'success' || needs.route-test.result == 'skipped')
+    runs-on: >-
+      ${{ needs.route-test.result == 'skipped' && 'ubuntu-latest'
+        || needs.route-test.outputs.runner }}
     strategy:
       matrix:
         terraform: ['1.11.4', '1.15.8']
