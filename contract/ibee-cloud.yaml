@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: IBEE Solutions API
-  version: 0.18.0
+  version: 0.20.0
   description: 'Public API reference for IBEE Solutions.
 
 
@@ -79,8 +79,8 @@ tags:
   x-displayName: Billing
 - name: Kubernetes
   description: Create and manage Managed Kubernetes clusters and their node pools,
-    and download a cluster's kubeconfig. Workloads are managed with kubectl and the
-    Kubernetes API, not this API.
+    and generate kubeconfigs. Workloads are managed with kubectl and the Kubernetes
+    API, not this API.
   x-fern-display-name: Kubernetes
   x-displayName: Kubernetes
 - name: ApiTokens
@@ -13387,8 +13387,8 @@ paths:
       - Kubernetes
       summary: Get a Kubernetes cluster
       description: 'Returns one cluster with its node pools and latest operation.
-        `customer_api_endpoint` is set once the cluster is `running` and its kubeconfig
-        can be downloaded. Requires scope: kubernetes.read.'
+        `customer_api_endpoint` is set once the cluster is `running` and its kubeconfigs
+        can be generated. Requires scope: kubernetes.read.'
       operationId: getKubernetesCluster
       x-ibee-required-scope: kubernetes.read
       parameters:
@@ -13426,12 +13426,20 @@ paths:
       - Kubernetes
       summary: Delete a Kubernetes cluster
       description: 'Deletes the cluster, its control plane and every worker node.
-        Answers 202 with the operation and a `deletion` object. The VPC and NAT gateway
-        the cluster created stay unless the body chooses them; a chosen one is still
-        kept while anything besides the cluster''s own workers uses it (see getKubernetesClusterDeletePreview).
-        Deleting the VPC without its NAT gateway is refused with 422 `vpc_needs_nat_gateway`.
-        Another running change answers 409 `operation_in_progress`. Requires scope:
-        kubernetes.write.'
+        Answers 202 with the operation and a `deletion` object. Of what the cluster
+        created, only what the body names is deleted: its VPC and NAT gateway, and
+        the load balancers and Block Storage volumes that getKubernetesClusterDeletePreview
+        lists, by ID, or everything with `all`. Without a body nothing else is deleted.
+        A load balancer not named is detached from the cluster and kept as your own
+        load balancer, with its address and no targets; a volume not named stays in
+        Block Storage with its data. Both keep billing. A chosen VPC or NAT gateway
+        is still kept while anything besides the cluster''s own workers uses it. Deleting
+        the VPC needs its NAT gateway (422 `vpc_needs_nat_gateway`) and every load
+        balancer the cluster created (422 `vpc_has_load_balancers`) named too. An
+        ID the preview doesn''t list answers 422 `not_cluster_resource`; when the
+        cluster''s load balancers or volumes can''t be read, a delete that names any
+        of them, or the VPC, answers 503 `resources_unavailable` (retry). Another
+        running change answers 409 `operation_in_progress`. Requires scope: kubernetes.write.'
       operationId: deleteKubernetesCluster
       x-ibee-required-scope: kubernetes.write
       parameters:
@@ -13484,9 +13492,12 @@ paths:
       tags:
       - Kubernetes
       summary: Preview a Kubernetes cluster delete
-      description: 'Lists what a cluster delete may also remove: the VPC and NAT gateway
-        the cluster created (null when it used an existing VPC), with how many other
-        resources use each. Requires scope: kubernetes.read.'
+      description: 'Lists what a cluster delete may also remove, each kept unless
+        the delete names it: the VPC and NAT gateway the cluster created (null when
+        it used an existing VPC), with how many other resources use each; the load
+        balancers its LoadBalancer Services created; and the Block Storage volumes
+        created for its PersistentVolumeClaims, with their size and claim. `load_balancers`
+        or `volumes` is null when it couldn''t be read. Requires scope: kubernetes.read.'
       operationId: getKubernetesClusterDeletePreview
       x-ibee-required-scope: kubernetes.read
       parameters:
@@ -13568,20 +13579,32 @@ paths:
     post:
       tags:
       - Kubernetes
-      summary: Get a cluster's kubeconfig
-      description: 'Returns the cluster''s kubeconfig, for `kubectl` and other Kubernetes
-        tools. It carries a client certificate with administrator access to the cluster:
-        store it like a password. Every call returns the same credential, and the
-        API has no call to rotate or revoke it yet; deleting the cluster ends it.
-        It needs write access because it administers workloads, and the answer is
-        never cached. A cluster that is not `running` answers 409 `cluster_not_running`;
-        one whose credential is still being prepared answers 409 `kubeconfig_pending`
-        (retry shortly). Requires scope: kubernetes.write.'
+      summary: Generate a kubeconfig
+      description: 'Generates a new kubeconfig for the person who owns the API token,
+        for `kubectl` and other Kubernetes tools. Each call makes a new one with its
+        own client certificate: `role` `admin` binds it to `cluster-admin`, `read`
+        to `view`, and it expires after `expires_in_days`. The body is optional; left
+        out, the kubeconfig is `admin`, named `kubeconfig`, and expires after 30 days.
+        The private key is returned once and never stored, and the answer is never
+        cached: store the file like a password. Revoke it with revokeKubernetesKubeconfig
+        or on the cluster''s Access tab in the portal; it stops working within a minute
+        or two. Who may generate kubeconfigs is set by the cluster''s owner: someone
+        not allowed answers 403 `kubeconfig_forbidden`, and someone allowed read-only
+        kubeconfigs only answers 403 `kubeconfig_role_forbidden` for `admin`. A cluster
+        that is not `running` answers 409 `cluster_not_running`; a new cluster whose
+        kubeconfigs are still being prepared answers 409 `kubeconfig_pending` (retry
+        shortly). Requires scope: kubernetes.write.'
       operationId: getKubernetesKubeconfig
       x-ibee-required-scope: kubernetes.write
       parameters:
       - $ref: '#/components/parameters/WorkspaceId'
       - $ref: '#/components/parameters/KubernetesClusterId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KubernetesKubeconfigCreate'
       responses:
         '200':
           description: Success. Sent with `Cache-Control` `no-store`.
@@ -13763,6 +13786,592 @@ paths:
           $ref: '#/components/responses/UnprocessableEntity'
         '423':
           $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/access:
+    get:
+      tags:
+      - Kubernetes
+      summary: Get who may generate kubeconfigs
+      description: 'Returns the cluster''s kubeconfig access setting and what the
+        token''s owner may do. The cluster''s owner (`owner_user_id`, its creator
+        unless ownership was moved) and the organization''s admins may always generate
+        `admin` kubeconfigs. Other people with write access to the workspace may as
+        `mode` allows: `owner` lets nobody else, `members` lets the people in `members`
+        up to their `role`, and `workspace` lets every writer. People with read access
+        only never may. `caller.can_manage` says whether the caller may see and revoke
+        everyone''s kubeconfigs and change this setting; `caller.max_role` is the
+        most a kubeconfig they generate may do, null when they may not generate one.
+        Requires scope: kubernetes.read.'
+      operationId: getKubernetesClusterAccess
+      x-ibee-required-scope: kubernetes.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesClusterAccess'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+    put:
+      tags:
+      - Kubernetes
+      summary: Change who may generate kubeconfigs
+      description: 'Sets the cluster''s access `mode`, its `members` (kept in `members`
+        mode only) and, optionally, a new owner. Only the cluster''s owner and the
+        organization''s admins may change it; anyone else answers 403 `access_forbidden`.
+        Kubeconfigs the new setting no longer allows are revoked at once, and `revoked`
+        counts them. Kubeconfigs of organization admins and of the owner are kept.
+        Requires scope: kubernetes.write.'
+      operationId: updateKubernetesClusterAccess
+      x-ibee-required-scope: kubernetes.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KubernetesClusterAccessUpdate'
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesClusterAccess'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/kubeconfigs:
+    get:
+      tags:
+      - Kubernetes
+      summary: List kubeconfigs
+      description: 'Lists the cluster''s kubeconfigs, newest first: everyone''s for
+        someone who may manage access (`can_manage`), the caller''s own otherwise.
+        Each shows its name, owner, role, expiry and `status` (`active`, `expired`
+        or `revoked`); the kubeconfig file itself is returned only once, when it is
+        generated (getKubernetesKubeconfig). Requires scope: kubernetes.read.'
+      operationId: listKubernetesKubeconfigs
+      x-ibee-required-scope: kubernetes.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesKubeconfigList'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/kubeconfigs/{kubeconfig_id}:
+    delete:
+      tags:
+      - Kubernetes
+      summary: Revoke a kubeconfig
+      description: 'Revokes one kubeconfig: its access is removed in the cluster and
+        it stops working within a minute or two (`removing` is true until the cluster
+        confirms). Anyone may revoke their own; someone who may manage access (`can_manage`)
+        may revoke anyone''s. Another person''s kubeconfig the caller may not manage
+        answers 404 `kubeconfig_not_found`. Revoking a revoked kubeconfig answers
+        it again. The kubeconfig stays in listKubernetesKubeconfigs with `status`
+        `revoked`. Requires scope: kubernetes.write.'
+      operationId: revokeKubernetesKubeconfig
+      x-ibee-required-scope: kubernetes.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      - $ref: '#/components/parameters/KubernetesKubeconfigId'
+      responses:
+        '200':
+          description: Success. The `deletion` object says the kubeconfig is revoked
+            (`state` `revoked`).
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/KubernetesKubeconfigSummary'
+                - $ref: '#/components/schemas/DeletionAnswer'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/registries:
+    get:
+      tags:
+      - Kubernetes
+      summary: List a cluster's container registries
+      description: 'Lists the workspace''s container registries attached to the cluster.
+        Every namespace of the cluster can pull from an attached registry without
+        image pull Secrets of your own. `state` is `attaching`, `attached`, `detaching`
+        or `failed` (attach it again, or detach it). Requires scope: kubernetes.read.'
+      operationId: listKubernetesClusterRegistries
+      x-ibee-required-scope: kubernetes.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesRegistryAttachmentList'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+    post:
+      tags:
+      - Kubernetes
+      summary: Attach container registries
+      description: 'Attaches container registries of the cluster''s own workspace
+        (listRegistries) so every namespace can pull from them, in one operation.
+        Send `registry_ids`, or `registry_id` for one. Answers 202 with the operation.
+        Attaching adds no workers and is not billed. Refusals: 404 `registry_not_found`;
+        409 `registry_not_ready`, `registry_name_attached`, `cluster_not_running`
+        or `operation_in_progress`; 422 `registry_limit`. Requires scope: kubernetes.write.'
+      operationId: attachKubernetesClusterRegistries
+      x-ibee-required-scope: kubernetes.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      - $ref: '#/components/parameters/KubernetesIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KubernetesRegistryAttach'
+      responses:
+        '202':
+          description: Accepted. Follow `operation`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesOperationAccepted'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/registries/{registry_id}:
+    delete:
+      tags:
+      - Kubernetes
+      summary: Detach a container registry
+      description: 'Detaches one container registry from the cluster: its namespaces
+        can no longer pull from it with IBEE''s credentials. The registry itself is
+        not deleted. Answers 202 with the operation and a `deletion` object. Refusals:
+        404 `registry_not_attached`; 409 `registry_detaching`, `cluster_not_running`
+        or `operation_in_progress`. Requires scope: kubernetes.write.'
+      operationId: detachKubernetesClusterRegistry
+      x-ibee-required-scope: kubernetes.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      - $ref: '#/components/parameters/KubernetesRegistryId'
+      - $ref: '#/components/parameters/KubernetesIdempotencyKey'
+      responses:
+        '202':
+          description: Accepted. The `deletion` object says the registry is being
+            detached (`state` `detaching`); follow `operation`.
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/KubernetesOperationAccepted'
+                - $ref: '#/components/schemas/DeletionAnswer'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/tier:
+    post:
+      tags:
+      - Kubernetes
+      summary: Upgrade a cluster to HA
+      description: 'Moves a running Standard cluster to the HA tier in place: its
+        control plane grows to three replicas and no worker is replaced; workers added
+        later are spread across hosts. There is no way back. Billing is asked about
+        the HA tier''s price first; a refusal is 402 `billing_denied`. Answers 202
+        with the operation; the cluster shows `tier` `ha` and `upgraded_from_standard`
+        true once it succeeds. Refusals: 409 `cluster_already_ha`, `cluster_not_running`
+        or `operation_in_progress`; 422 `tier_downgrade_unsupported` for `standard`.
+        Requires scope: kubernetes.write.'
+      operationId: upgradeKubernetesClusterTier
+      x-ibee-required-scope: kubernetes.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      - $ref: '#/components/parameters/KubernetesIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KubernetesTierChange'
+      responses:
+        '202':
+          description: Accepted. Follow `operation`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesOperationAccepted'
+        '402':
+          $ref: '#/components/responses/PaymentRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/optimize:
+    post:
+      tags:
+      - Kubernetes
+      summary: Turn Optimize on
+      description: 'Turns Optimize on for an HA cluster: IBEE reads the cluster''s
+        pods and their CPU and memory use with a read-only identity (no Secrets, no
+        logs, no changes) and suggests requests, limits and node sizes (getKubernetesOptimization).
+        Suggestions start after 6 hours of samples and are complete after 7 days (14
+        for stateful workloads). Optimize adds no workers and is not billed. Answers
+        202 with the operation. Refusals: 409 `optimize_requires_ha`, `optimize_already_enabled`,
+        `cluster_not_running` or `operation_in_progress`. Requires scope: kubernetes.write.'
+      operationId: enableKubernetesOptimize
+      x-ibee-required-scope: kubernetes.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      - $ref: '#/components/parameters/KubernetesIdempotencyKey'
+      responses:
+        '202':
+          description: Accepted. Follow `operation`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesOperationAccepted'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+    delete:
+      tags:
+      - Kubernetes
+      summary: Turn Optimize off
+      description: 'Turns Optimize off: sampling stops at once, the usage collected
+        so far is deleted, and the read-only identity is removed from the cluster.
+        Turning it on again starts collecting from zero. The cluster itself is not
+        changed. Answers 202 with the operation. Refusals: 409 `optimize_already_disabled`,
+        `cluster_not_running` or `operation_in_progress`. Requires scope: kubernetes.write.'
+      operationId: disableKubernetesOptimize
+      x-ibee-required-scope: kubernetes.write
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      - $ref: '#/components/parameters/KubernetesIdempotencyKey'
+      responses:
+        '202':
+          description: Accepted. Follow `operation`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesOperationAccepted'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/optimization:
+    get:
+      tags:
+      - Kubernetes
+      summary: Get Optimize suggestions
+      description: 'Returns what Optimize has collected and suggests for the cluster,
+        as the portal''s Optimize tab shows it: `collection` (how many days are sampled
+        and any sampling error), `reserved_vs_used` (CPU and memory requested against
+        used, per node), `workloads` (one row per workload with its suggested requests
+        and limits; `preliminary` while based on less than the full window), `node_fit`
+        (whether the pool could run on fewer or cheaper nodes, with the monthly saving
+        in paise) and `pools` (each pool''s plan and list price). Suggestions are
+        read-only: nothing is applied to the cluster. With Optimize off, `collection.state`
+        is `not_enabled` and `workloads` is empty. Prices are list prices, not your
+        billed rate. Requires scope: kubernetes.read.'
+      operationId: getKubernetesOptimization
+      x-ibee-required-scope: kubernetes.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesOptimization'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /kubernetes/clusters/{cluster_id}/optimization/workloads/{namespace}/{kind}/{name}/usage:
+    get:
+      tags:
+      - Kubernetes
+      summary: Get a workload's usage
+      description: 'Returns one workload''s hourly CPU and memory use against its
+        requests and limits, per container, for the last `days` days (1 to 30, default
+        7). `namespace`, `kind` and `name` are a workload row''s fields from getKubernetesOptimization,
+        matched exactly (`Deployment`, not `deployment`). Hours without samples are
+        gaps (`samples` 0 and null usage), never filled in. Refusals: 409 `optimize_not_enabled`
+        while Optimize is off; 404 `workload_not_found` when the workload has no usage
+        in the last 30 days. Requires scope: kubernetes.read.'
+      operationId: getKubernetesWorkloadUsage
+      x-ibee-required-scope: kubernetes.read
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/KubernetesClusterId'
+      - $ref: '#/components/parameters/KubernetesWorkloadNamespace'
+      - $ref: '#/components/parameters/KubernetesWorkloadKind'
+      - $ref: '#/components/parameters/KubernetesWorkloadName'
+      - $ref: '#/components/parameters/KubernetesUsageDays'
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesWorkloadUsage'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -14258,6 +14867,65 @@ components:
       schema:
         type: string
         format: uuid
+    KubernetesKubeconfigId:
+      name: kubeconfig_id
+      in: path
+      required: true
+      description: The kubeconfig's `id` from listKubernetesKubeconfigs.
+      schema:
+        type: string
+        format: uuid
+    KubernetesRegistryId:
+      name: registry_id
+      in: path
+      required: true
+      description: The container registry's ID (`registry_id` in listKubernetesClusterRegistries).
+      schema:
+        type: string
+        format: uuid
+    KubernetesWorkloadNamespace:
+      name: namespace
+      in: path
+      required: true
+      description: The workload's namespace.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 63
+        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+        example: shop
+    KubernetesWorkloadKind:
+      name: kind
+      in: path
+      required: true
+      description: The workload's kind, as getKubernetesOptimization names it.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 63
+        pattern: ^[A-Za-z][A-Za-z0-9]*$
+        example: Deployment
+    KubernetesWorkloadName:
+      name: name
+      in: path
+      required: true
+      description: The workload's name.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 253
+        pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+        example: web
+    KubernetesUsageDays:
+      name: days
+      in: query
+      required: false
+      description: Days of hourly usage to return, ending at the current hour.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 30
+        default: 7
   responses:
     BadRequest:
       description: 'The request is invalid. From the gateway: `workspace_id_required`
@@ -23073,10 +23741,26 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/KubernetesNodePoolCreate'
+        registry_ids:
+          description: Container registries of the workspace to attach once the cluster
+            is running, as attachKubernetesClusterRegistries would. Each is checked
+            when the create is accepted.
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+        optimize:
+          description: 'Turn Optimize on with the create, as enableKubernetesOptimize
+            would. HA clusters only: `true` with `tier` `standard` answers 422 `optimize_requires_ha`.'
+          type: boolean
+          default: false
     KubernetesClusterDelete:
       description: What the cluster created that goes with it. Nothing is deleted
-        unless chosen, and a chosen resource is still kept while something besides
-        the cluster's own workers uses it.
+        unless named. A load balancer not named becomes your own load balancer; a
+        volume not named stays in Block Storage. Both keep billing. A chosen VPC or
+        NAT gateway is still kept while something besides the cluster's own workers
+        uses it.
       type: object
       additionalProperties: false
       properties:
@@ -23084,19 +23768,44 @@ components:
           type: object
           additionalProperties: false
           properties:
+            all:
+              description: 'Delete everything the cluster created: its VPC and NAT
+                gateway (when it created them), every load balancer and every volume,
+                including any created after the preview. Send it alone.'
+              type: boolean
+              default: false
             vpc:
               description: Also delete the VPC the cluster created. Needs `nat_gateway`
-                too.
+                and every load balancer in `load_balancers` too.
               type: boolean
               default: false
             nat_gateway:
               description: Also delete the NAT gateway the cluster created.
               type: boolean
               default: false
+            load_balancers:
+              description: IDs of the load balancers to delete, from the delete preview.
+              type: array
+              maxItems: 500
+              uniqueItems: true
+              items:
+                type: string
+              default: []
+            volumes:
+              description: IDs of the Block Storage volumes to delete, from the delete
+                preview. Their data is erased.
+              type: array
+              maxItems: 500
+              uniqueItems: true
+              items:
+                type: string
+              default: []
       example:
         delete:
-          vpc: true
-          nat_gateway: true
+          load_balancers:
+          - 5b0c2a52-3f0e-4d55-9a3c-0d6c1f6f3b11
+          volumes:
+          - vol-7f3a9c
     KubernetesDeletableResource:
       type: object
       required:
@@ -23115,6 +23824,13 @@ components:
           description: Resources other than this cluster's workers that use it. One
             in use is kept even when chosen.
           type: integer
+        size_gib:
+          description: A volume's size. Left out for other resources.
+          type: integer
+        claim:
+          description: The PersistentVolumeClaim a volume was made for, as `namespace/name`.
+            Left out for other resources.
+          type: string
     KubernetesClusterDeletePreview:
       description: What a cluster delete may also remove. Only what the cluster created
         is listed.
@@ -23129,22 +23845,18 @@ components:
           - $ref: '#/components/schemas/KubernetesDeletableResource'
           nullable: true
         load_balancers:
-          description: Always empty for now; clusters don't create load balancers
-            yet.
+          description: Load balancers the cluster's LoadBalancer Services created.
+            Null when they couldn't be read; a delete then keeps every one.
           type: array
+          nullable: true
           items:
             $ref: '#/components/schemas/KubernetesDeletableResource'
         volumes:
-          description: Always empty for now; clusters don't create volumes yet.
+          description: Block Storage volumes created for the cluster's PersistentVolumeClaims,
+            whatever their reclaim policy. Null when they couldn't be read; a delete
+            then keeps every one.
           type: array
-          items:
-            $ref: '#/components/schemas/KubernetesDeletableResource'
-        retained_volumes:
-          description: Block storage volumes the cluster's PersistentVolumeClaims
-            created with a `Retain` reclaim policy. A cluster delete keeps them, and
-            they stay billed until you delete them under Block Storage. Left out when
-            there are none.
-          type: array
+          nullable: true
           items:
             $ref: '#/components/schemas/KubernetesDeletableResource'
     KubernetesClusterResources:
@@ -23244,20 +23956,103 @@ components:
           enum:
           - creating
           - created
+    KubernetesKubeconfigCreate:
+      description: The kubeconfig to generate. Every field is optional.
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          description: A label to tell your kubeconfigs apart. Letters, digits, spaces,
+            dots, dashes and underscores, starting with a letter or digit.
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: ^[A-Za-z0-9][A-Za-z0-9 ._-]*$
+          default: kubeconfig
+          example: laptop
+        role:
+          description: '`admin` binds the kubeconfig to `cluster-admin`; `read` binds
+            it to `view` (no changes, no Secrets).'
+          type: string
+          enum:
+          - admin
+          - read
+          default: admin
+        expires_in_days:
+          description: Days until the kubeconfig expires.
+          type: integer
+          minimum: 1
+          maximum: 365
+          default: 30
     KubernetesKubeconfig:
-      description: A kubeconfig with administrator access to the cluster. Store it
-        like a password.
+      description: A new kubeconfig of your own, returned once. Store it like a password.
       type: object
       required:
+      - id
+      - name
+      - role
+      - created_at
+      - expires_at
+      - status
       - filename
       - kubeconfig
       properties:
+        id:
+          description: The kubeconfig's ID. Inside the cluster it signs in as the
+            user `ibee:kubeconfig:<id>`.
+          type: string
+          format: uuid
+          example: 3f6c1a52-8e0b-4d7a-9b1e-2c5d7f9a0b14
+        name:
+          type: string
+          example: laptop
+        user_id:
+          description: The person it belongs to.
+          type: string
+          example: '1042'
+        role:
+          type: string
+          enum:
+          - admin
+          - read
+          example: admin
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-07T09:30:00Z'
+        expires_at:
+          type: string
+          format: date-time
+          example: '2027-01-06T09:30:00Z'
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+        revoke_reason:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum:
+          - active
+          - expired
+          - revoked
+          example: active
+        removing:
+          description: True while a revoke is still being applied in the cluster.
+          type: boolean
+          example: false
         filename:
           type: string
-          example: web.kubeconfig
+          example: web-laptop.kubeconfig
         kubeconfig:
           description: The kubeconfig YAML.
           type: string
+          example: 'apiVersion: v1
+
+            kind: Config
+
+            ...'
     KubernetesNodePool:
       type: object
       required:
@@ -23331,8 +24126,9 @@ components:
           type: string
           format: uuid
         kind:
-          description: What the operation does, for example `create_cluster`, `create_node_pool`,
-            `scale_node_pool`, `delete_node_pool` or `delete_cluster`.
+          description: 'What the operation does: `create_cluster`, `delete_cluster`,
+            `create_node_pool`, `scale_node_pool`, `delete_node_pool`, `attach_registry`,
+            `detach_registry`, `upgrade_tier`, `enable_optimize` or `disable_optimize`.'
           type: string
         state:
           type: string
@@ -23436,6 +24232,9 @@ components:
         tier_sku_code:
           type: string
           nullable: true
+        upgraded_from_standard:
+          description: True when the cluster was moved from Standard to HA (upgradeKubernetesClusterTier).
+          type: boolean
         network_mode:
           description: '`create` when the cluster made its VPC, `existing` when it
             uses one from the workspace.'
@@ -23484,6 +24283,8 @@ components:
           allOf:
           - $ref: '#/components/schemas/KubernetesOperation'
           nullable: true
+        optimize:
+          $ref: '#/components/schemas/KubernetesOptimizeSetting'
         created_at:
           type: string
           format: date-time
@@ -23511,3 +24312,468 @@ components:
           $ref: '#/components/schemas/KubernetesOperation'
         cluster:
           $ref: '#/components/schemas/KubernetesCluster'
+    KubernetesOptimizeSetting:
+      description: Whether Optimize reads this cluster.
+      type: object
+      required:
+      - enabled
+      properties:
+        enabled:
+          type: boolean
+          example: false
+        changed_at:
+          description: When it was last turned on or off; null if never.
+          type: string
+          format: date-time
+          nullable: true
+    KubernetesAccessMember:
+      description: Someone who may generate kubeconfigs in `members` mode, and the
+        most theirs may do.
+      type: object
+      additionalProperties: false
+      required:
+      - user_id
+      - role
+      properties:
+        user_id:
+          description: The person's user ID in the organization.
+          type: string
+          minLength: 1
+          maxLength: 128
+          example: '1042'
+        role:
+          description: '`admin` (`cluster-admin`) or `read` (`view`).'
+          type: string
+          enum:
+          - admin
+          - read
+    KubernetesClusterAccessUpdate:
+      description: The cluster's new access setting.
+      type: object
+      additionalProperties: false
+      required:
+      - mode
+      properties:
+        mode:
+          description: '`owner`: only the owner and organization admins; `members`:
+            also the people in `members`; `workspace`: also every workspace writer.'
+          type: string
+          enum:
+          - owner
+          - members
+          - workspace
+        members:
+          description: Kept in `members` mode only; each person once.
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/KubernetesAccessMember'
+        owner_user_id:
+          description: Moves ownership to this person. Left out, the owner stays.
+          type: string
+          minLength: 1
+          maxLength: 128
+      example:
+        mode: members
+        members:
+        - user_id: '1042'
+          role: read
+    KubernetesClusterAccess:
+      description: Who may generate kubeconfigs for the cluster, and what the caller
+        may do.
+      type: object
+      required:
+      - mode
+      - members
+      - caller
+      properties:
+        owner_user_id:
+          type: string
+          nullable: true
+          example: '1001'
+        mode:
+          type: string
+          enum:
+          - owner
+          - members
+          - workspace
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/KubernetesAccessMember'
+        caller:
+          type: object
+          required:
+          - can_manage
+          properties:
+            user_id:
+              type: string
+              nullable: true
+            can_manage:
+              description: May see and revoke everyone's kubeconfigs and change this
+                setting.
+              type: boolean
+            max_role:
+              description: The most a kubeconfig the caller generates may do; null
+                when they may not generate one.
+              type: string
+              enum:
+              - admin
+              - read
+              nullable: true
+        revoked:
+          description: Kubeconfigs revoked by the change that returned this; 0 on
+            a read.
+          type: integer
+          minimum: 0
+    KubernetesKubeconfigSummary:
+      description: A kubeconfig without its file.
+      type: object
+      required:
+      - id
+      - name
+      - user_id
+      - role
+      - created_at
+      - expires_at
+      - status
+      - removing
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 3f6c1a52-8e0b-4d7a-9b1e-2c5d7f9a0b14
+        name:
+          type: string
+          example: laptop
+        user_id:
+          description: The person it belongs to.
+          type: string
+          example: '1042'
+        role:
+          type: string
+          enum:
+          - admin
+          - read
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+        revoke_reason:
+          description: Why it was revoked, for example `user`, `manager`, `access_changed`
+            or `member_removed`.
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum:
+          - active
+          - expired
+          - revoked
+        removing:
+          description: True while a revoke is still being applied in the cluster.
+          type: boolean
+    KubernetesKubeconfigList:
+      type: object
+      required:
+      - items
+      - can_manage
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/KubernetesKubeconfigSummary'
+        can_manage:
+          description: True when the list holds everyone's kubeconfigs; false when
+            only the caller's own.
+          type: boolean
+    KubernetesRegistryAttach:
+      description: 'The registries to attach: `registry_ids`, or `registry_id` for
+        one.'
+      type: object
+      additionalProperties: false
+      properties:
+        registry_id:
+          type: string
+          format: uuid
+        registry_ids:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+      example:
+        registry_ids:
+        - 6a1f0c3e-2b7d-4e59-8f10-3c4d5e6f7a8b
+    KubernetesRegistryAttachment:
+      description: A registry the cluster pulls from.
+      type: object
+      required:
+      - id
+      - registry_id
+      - registry_name
+      - state
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        registry_id:
+          type: string
+          format: uuid
+        registry_name:
+          type: string
+          example: team
+        state:
+          type: string
+          enum:
+          - attaching
+          - attached
+          - detaching
+          - failed
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    KubernetesRegistryAttachmentList:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/KubernetesRegistryAttachment'
+    KubernetesTierChange:
+      description: The tier to move the cluster to. Only `ha` is offered.
+      type: object
+      additionalProperties: false
+      required:
+      - tier
+      properties:
+        tier:
+          type: string
+          enum:
+          - standard
+          - ha
+          example: ha
+    KubernetesOptimization:
+      description: What Optimize has collected and suggests for the cluster. Money
+        is in paise (`_minor`), CPU in millicores and memory in bytes. Fields not
+        listed here may be added.
+      type: object
+      required:
+      - cluster_id
+      - generated_at
+      - optimize
+      - collection
+      - workloads
+      - node_fit
+      - pools
+      properties:
+        cluster_id:
+          type: string
+          format: uuid
+        generated_at:
+          type: string
+          format: date-time
+        optimize:
+          $ref: '#/components/schemas/KubernetesOptimizeSetting'
+        collection:
+          type: object
+          required:
+          - state
+          additionalProperties: true
+          properties:
+            state:
+              description: '`not_enabled`, `not_started`, `collecting` (fewer than
+                `days_required` days) or `ready`.'
+              type: string
+              enum:
+              - not_enabled
+              - not_started
+              - collecting
+              - ready
+            day:
+              type: integer
+              nullable: true
+            days_required:
+              type: integer
+              nullable: true
+            sampled_hours:
+              type: integer
+              nullable: true
+            first_sample_at:
+              type: string
+              format: date-time
+              nullable: true
+            last_sample_at:
+              type: string
+              format: date-time
+              nullable: true
+            stale:
+              description: True when the last sample is older than three sampling
+                intervals.
+              type: boolean
+              nullable: true
+            metrics_available:
+              type: boolean
+              nullable: true
+            last_error:
+              description: The last sampling error (`code`, `at`), or null.
+              type: object
+              nullable: true
+              additionalProperties: true
+        reserved_vs_used:
+          description: CPU and memory requested against used, in all and per node,
+            at the last sample; null while Optimize is off or nothing is sampled yet.
+          type: object
+          nullable: true
+          additionalProperties: true
+        workloads:
+          description: One row per workload (`namespace`, `kind`, `name`), those needing
+            more first.
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              namespace:
+                type: string
+              kind:
+                type: string
+              name:
+                type: string
+              status:
+                description: '`raise` (near its memory limit or OOM-killed), `resize`
+                  (a request moves by 10% or more), `keep` or `collecting`.'
+                type: string
+              preliminary:
+                type: boolean
+        node_fit:
+          description: Whether the pool could run on fewer nodes or a cheaper node
+            size (`status` `saving`, `no_saving`, `needs_review`, `collecting`, `not_enabled`
+            or `unavailable`), with a `headline`.
+          type: object
+          additionalProperties: true
+          properties:
+            status:
+              type: string
+            headline:
+              type: string
+        pools:
+          description: Each node pool's plan, nodes and list price.
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+    KubernetesWorkloadUsage:
+      description: One workload's hourly usage against its requests and limits, per
+        container.
+      type: object
+      required:
+      - cluster_id
+      - namespace
+      - kind
+      - name
+      - generated_at
+      - window
+      - containers
+      properties:
+        cluster_id:
+          type: string
+          format: uuid
+        namespace:
+          type: string
+        kind:
+          type: string
+        name:
+          type: string
+        generated_at:
+          type: string
+          format: date-time
+        window:
+          type: object
+          required:
+          - days
+          - from
+          - to
+          - step_seconds
+          properties:
+            days:
+              type: integer
+            from:
+              type: string
+              format: date-time
+            to:
+              type: string
+              format: date-time
+            step_seconds:
+              type: integer
+              example: 3600
+        interval_seconds:
+          description: Seconds between samples.
+          type: integer
+        containers:
+          type: array
+          items:
+            type: object
+            required:
+            - name
+            - points
+            properties:
+              name:
+                type: string
+              points:
+                description: One per hour, oldest first.
+                type: array
+                items:
+                  type: object
+                  required:
+                  - hour
+                  - samples
+                  properties:
+                    hour:
+                      type: string
+                      format: date-time
+                    samples:
+                      description: Usage readings in the hour; 0 for a gap.
+                      type: integer
+                    cpu_p95:
+                      description: Millicores.
+                      type: integer
+                      nullable: true
+                    cpu_max:
+                      type: integer
+                      nullable: true
+                    memory_max:
+                      description: Bytes.
+                      type: integer
+                      nullable: true
+                    cpu_request:
+                      type: integer
+                      nullable: true
+                    cpu_limit:
+                      type: integer
+                      nullable: true
+                    memory_request:
+                      type: integer
+                      nullable: true
+                    memory_limit:
+                      type: integer
+                      nullable: true
+                    pods:
+                      type: integer
+                      nullable: true
+                    oom_kills:
+                      type: integer
+                      nullable: true

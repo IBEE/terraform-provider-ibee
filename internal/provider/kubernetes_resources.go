@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,8 +26,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -100,6 +103,21 @@ type kubernetesClusterAPI struct {
 	FirewallGroupID     *string                 `json:"firewall_group_id"`
 	CustomerAPIEndpoint *string                 `json:"customer_api_endpoint"`
 	NodePools           []kubernetesNodePoolAPI `json:"node_pools"`
+	// Contract 0.20.0. An API before it leaves them out.
+	UpgradedFromStandard *bool                  `json:"upgraded_from_standard"`
+	Optimize             *kubernetesOptimizeAPI `json:"optimize"`
+}
+
+type kubernetesOptimizeAPI struct {
+	Enabled bool `json:"enabled"`
+}
+
+// kubernetesClusterRegistryAPI is one row of listKubernetesClusterRegistries.
+type kubernetesClusterRegistryAPI struct {
+	ID           string `json:"id"`
+	RegistryID   string `json:"registry_id"`
+	RegistryName string `json:"registry_name"`
+	State        string `json:"state"`
 }
 
 // kubernetesAccepted is the 202 answer of every change (KubernetesOperationAccepted).
@@ -283,6 +301,84 @@ func (c *Client) waitKubernetesClusterGone(ctx context.Context, id string) error
 func (c *Client) resizeKubernetesNodePool(ctx context.Context, clusterID, poolID string, replicas types.Int64, autoscaling types.Object) error {
 	accepted, err := c.kubernetesChange(ctx, http.MethodPatch, kubernetesNodePoolPath(clusterID, poolID), kubernetesPoolSize(replicas, autoscaling))
 	if kubernetesRefusal(err, "replicas_unchanged", "autoscaling_unchanged") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return c.waitKubernetesOperation(ctx, accepted.Operation)
+}
+
+// upgradeKubernetesTier moves a cluster to tier (only ha is offered) and waits
+// for its operation. 409 cluster_already_ha: the cluster is already as configured.
+func (c *Client) upgradeKubernetesTier(ctx context.Context, clusterID, tier string) error {
+	accepted, err := c.kubernetesChange(ctx, http.MethodPost, kubernetesClusterPath(clusterID)+"/tier", map[string]any{"tier": tier})
+	if kubernetesRefusal(err, "cluster_already_ha") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return c.waitKubernetesOperation(ctx, accepted.Operation)
+}
+
+// setKubernetesOptimize turns Optimize on (POST) or off (DELETE) and waits for
+// its operation. 409 optimize_already_enabled or optimize_already_disabled: the
+// cluster is already as configured.
+func (c *Client) setKubernetesOptimize(ctx context.Context, clusterID string, enabled bool) error {
+	method, already := http.MethodPost, "optimize_already_enabled"
+	if !enabled {
+		method, already = http.MethodDelete, "optimize_already_disabled"
+	}
+	accepted, err := c.kubernetesChange(ctx, method, kubernetesClusterPath(clusterID)+"/optimize", nil)
+	if kubernetesRefusal(err, already) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return c.waitKubernetesOperation(ctx, accepted.Operation)
+}
+
+// kubernetesClusterRegistryIDs lists the registries attached to a cluster, as
+// listKubernetesClusterRegistries answers: every row except those detaching.
+// supported is false when the API answers 404 for the list, as an API before
+// contract 0.20.0 does.
+func (c *Client) kubernetesClusterRegistryIDs(ctx context.Context, clusterID string) (ids []string, supported bool, err error) {
+	var out struct {
+		Items []kubernetesClusterRegistryAPI `json:"items"`
+	}
+	if err := c.do(ctx, http.MethodGet, kubernetesClusterPath(clusterID)+"/registries", nil, &out); err != nil {
+		if IsNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	ids = []string{}
+	for _, item := range out.Items {
+		if item.State != "detaching" && item.RegistryID != "" {
+			ids = append(ids, item.RegistryID)
+		}
+	}
+	sort.Strings(ids)
+	return ids, true, nil
+}
+
+// attachKubernetesRegistries attaches registries in one operation and waits for it.
+func (c *Client) attachKubernetesRegistries(ctx context.Context, clusterID string, registryIDs []string) error {
+	accepted, err := c.kubernetesChange(ctx, http.MethodPost, kubernetesClusterPath(clusterID)+"/registries", map[string]any{"registry_ids": registryIDs})
+	if err != nil {
+		return err
+	}
+	return c.waitKubernetesOperation(ctx, accepted.Operation)
+}
+
+// detachKubernetesRegistry detaches one registry and waits for its operation.
+// 404 registry_not_attached and 409 registry_detaching: it is already going.
+func (c *Client) detachKubernetesRegistry(ctx context.Context, clusterID, registryID string) error {
+	accepted, err := c.kubernetesChange(ctx, http.MethodDelete, kubernetesClusterPath(clusterID)+"/registries/"+url.PathEscape(registryID), nil)
+	var ae *apiError
+	if errors.As(err, &ae) && (ae.Code == "registry_not_attached" || ae.Code == "registry_detaching") {
 		return nil
 	}
 	if err != nil {
@@ -480,6 +576,9 @@ type kubernetesClusterModel struct {
 	State               types.String `tfsdk:"state"`
 	CustomerAPIEndpoint types.String `tfsdk:"customer_api_endpoint"`
 	NodePool            types.Object `tfsdk:"node_pool"`
+	UpgradedFromStd     types.Bool   `tfsdk:"upgraded_from_standard"`
+	Optimize            types.Bool   `tfsdk:"optimize"`
+	RegistryIDs         types.Set    `tfsdk:"registry_ids"`
 	DeleteVpc           types.Bool   `tfsdk:"delete_vpc"`
 	DeleteNatGateway    types.Bool   `tfsdk:"delete_nat_gateway"`
 	DeleteLBIDs         types.Set    `tfsdk:"delete_load_balancer_ids"`
@@ -506,22 +605,25 @@ func (r *kubernetesClusterResource) Schema(_ context.Context, _ resource.SchemaR
 	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	keepOrReplace := []planmodifier.String{stringplanmodifier.UseStateForUnknown(), stringplanmodifier.RequiresReplace()}
 	resp.Schema = schema.Schema{
-		Description: "A Managed Kubernetes cluster with its first node pool (node_pool). Create sends the cluster and waits for its operation (timeouts.create, 30m by default). Before anything is created the API asks Billing about the tier, the pool's workers and, with network_mode create, the NAT gateway; a refusal is shown as the API answers it, for example 402 billing_denied with billing_reason. The API has no cluster update: node_pool replicas and autoscaling change in place (a pool resize), and every other change replaces the cluster. Add more pools with ibee_kubernetes_node_pool. While another change runs on the cluster the API answers 409 operation_in_progress, and the provider sends the same request again until it is accepted or the timeout ends. A cluster whose create fails or times out stays in state, marked tainted. Destroy deletes the cluster, its control plane and its workers, and waits until the API no longer lists it. Of what the cluster created, only what you choose goes with it: its VPC and NAT gateway (delete_vpc, delete_nat_gateway), the load balancers and volumes its delete preview lists (delete_load_balancer_ids, delete_volume_ids), or all of them (delete_all_created_resources). A load balancer not chosen is kept as your own load balancer, and a volume not chosen stays in Block Storage; both keep billing. This resource never holds the kubeconfig: read it with the ibee_kubernetes_kubeconfig data source. Import with the cluster ID; node_pool is then the cluster's oldest pool. Requires a token with kubernetes.read and kubernetes.write." + networkBillingDescription,
+		Description: "A Managed Kubernetes cluster with its first node pool (node_pool). Create sends the cluster and waits for its operation (timeouts.create, 30m by default). Before anything is created the API asks Billing about the tier, the pool's workers and, with network_mode create, the NAT gateway; a refusal is shown as the API answers it, for example 402 billing_denied with billing_reason. These change in place, each through its own API operation that the provider waits for: node_pool replicas and autoscaling (a pool resize), tier from standard to ha (an upgrade with no way back), optimize, and registry_ids. Every other change replaces the cluster. Add more pools with ibee_kubernetes_node_pool. While another change runs on the cluster the API answers 409 operation_in_progress, and the provider sends the same request again until it is accepted or the timeout ends. A cluster whose create fails or times out stays in state, marked tainted. Destroy deletes the cluster, its control plane and its workers, and waits until the API no longer lists it. Of what the cluster created, only what you choose goes with it: its VPC and NAT gateway (delete_vpc, delete_nat_gateway), the load balancers and volumes its delete preview lists (delete_load_balancer_ids, delete_volume_ids), or all of them (delete_all_created_resources). A load balancer not chosen is kept as your own load balancer, and a volume not chosen stays in Block Storage; both keep billing. This resource never holds the kubeconfig: read it with the ibee_kubernetes_kubeconfig data source. Import with the cluster ID; node_pool is then the cluster's oldest pool. Requires a token with kubernetes.read and kubernetes.write." + networkBillingDescription,
 		Attributes: map[string]schema.Attribute{
-			"id":                    schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "Cluster ID."},
-			"name":                  schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "Lowercase letters, digits and hyphens, starting with a letter; unique in the workspace. Changing it replaces the cluster."},
-			"site_id":               schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: keepOrReplace, Description: "The site_id (ibee_sites) of a site whose site_code is in ibee_kubernetes_plans site_codes. Left out, the API creates the cluster at the site the Kubernetes service runs in, and that site is recorded. Changing it replaces the cluster."},
-			"kubernetes_version":    schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "An exact Kubernetes release, vMAJOR.MINOR.PATCH, such as v1.37.1; the API lists the versions it offers. The API has no upgrade, so changing it replaces the cluster."},
-			"tier":                  schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: keepOrReplace, Validators: []validator.String{contractEnum{"standard", "ha"}}, Description: "standard runs one control-plane replica; ha runs three and spreads every pool's workers across hosts. Each is billed per cluster-hour (ibee_kubernetes_plans). The API default (standard) applies when omitted. Changing it replaces the cluster."},
-			"tier_sku_code":         schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "The tier's cluster SKU."},
-			"network_mode":          schema.StringAttribute{Required: true, PlanModifiers: replace, Validators: []validator.String{contractEnum{"create", "existing"}}, Description: "create makes a new NAT VPC, its default subnet and a NAT gateway (billed hourly) for the cluster. existing uses the NAT VPC and subnet in vpc_id and subnet_id. Changing it replaces the cluster."},
-			"vpc_id":                schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: keepOrReplace, Description: "With network_mode existing, the NAT VPC to use (required by the API). With create, leave it out: the VPC the API makes is recorded. Changing it replaces the cluster."},
-			"subnet_id":             schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: keepOrReplace, Description: "With network_mode existing, the subnet of vpc_id to use (required by the API). With create, leave it out: the subnet the API makes is recorded. Changing it replaces the cluster."},
-			"connectivity":          schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: keepOrReplace, Description: "How workers reach the internet. Left out, nat is sent, the only value the API accepts for new clusters: workers use the VPC's NAT gateway and have no public IPs. Changing it replaces the cluster."},
-			"nat_gateway_id":        schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "The NAT gateway the workers use."},
-			"firewall_group_id":     schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "The cluster's firewall group, when the API reports one."},
-			"state":                 schema.StringAttribute{Computed: true, Description: "provisioning, running, failed, deleting or deleted."},
-			"customer_api_endpoint": schema.StringAttribute{Computed: true, Description: "The Kubernetes API URL the kubeconfig points at. Null until the cluster is running and its kubeconfig is ready."},
+			"id":                     schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "Cluster ID."},
+			"name":                   schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "Lowercase letters, digits and hyphens, starting with a letter; unique in the workspace. Changing it replaces the cluster."},
+			"site_id":                schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: keepOrReplace, Description: "The site_id (ibee_sites) of a site whose site_code is in ibee_kubernetes_plans site_codes. Left out, the API creates the cluster at the site the Kubernetes service runs in, and that site is recorded. Changing it replaces the cluster."},
+			"kubernetes_version":     schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "An exact Kubernetes release, vMAJOR.MINOR.PATCH, such as v1.37.1; the API lists the versions it offers. The API has no upgrade, so changing it replaces the cluster."},
+			"tier":                   schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown(), kubernetesTierChange{}}, Validators: []validator.String{contractEnum{"standard", "ha"}}, Description: "standard runs one control-plane replica; ha runs three and spreads every pool's workers across hosts. Each is billed per cluster-hour (ibee_kubernetes_plans). The API default (standard) applies when omitted. Changing standard to ha upgrades the running cluster in place (POST .../tier): its control plane grows to three replicas, no worker is replaced, and Billing is asked about the HA price first (402 billing_denied). There is no way back: the API refuses ha to standard (422 tier_downgrade_unsupported), so plan refuses it too instead of replacing the cluster. To run standard again, destroy the cluster and create a new one."},
+			"upgraded_from_standard": schema.BoolAttribute{Computed: true, Description: "True when the cluster was moved from standard to ha. Null when the API doesn't report it."},
+			"optimize":               schema.BoolAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()}, Description: "Whether Optimize reads the cluster's pods and their CPU and memory use (read-only: no Secrets, no logs, no changes) and suggests requests, limits and node sizes in the portal and the API. HA clusters only: the API refuses it on standard (optimize_requires_ha). Not billed. Sent with the create when true; a change turns it on or off in place. Turning it off deletes the usage collected so far. Left out, the provider records what the API reports and changes nothing."},
+			"registry_ids":           schema.SetAttribute{Optional: true, Computed: true, ElementType: types.StringType, PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown()}, Description: "Container registries of the cluster's workspace (ibee_container_registry IDs) that every namespace of the cluster can pull from without image pull Secrets of your own. Sent with the create; a change attaches the added registries in one operation and detaches each removed one. Attaching is not billed. Read back from the cluster's registry list, leaving out registries being detached. Left out, the provider records what the API reports and changes nothing; an empty set detaches them all."},
+			"tier_sku_code":          schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "The tier's cluster SKU."},
+			"network_mode":           schema.StringAttribute{Required: true, PlanModifiers: replace, Validators: []validator.String{contractEnum{"create", "existing"}}, Description: "create makes a new NAT VPC, its default subnet and a NAT gateway (billed hourly) for the cluster. existing uses the NAT VPC and subnet in vpc_id and subnet_id. Changing it replaces the cluster."},
+			"vpc_id":                 schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: keepOrReplace, Description: "With network_mode existing, the NAT VPC to use (required by the API). With create, leave it out: the VPC the API makes is recorded. Changing it replaces the cluster."},
+			"subnet_id":              schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: keepOrReplace, Description: "With network_mode existing, the subnet of vpc_id to use (required by the API). With create, leave it out: the subnet the API makes is recorded. Changing it replaces the cluster."},
+			"connectivity":           schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: keepOrReplace, Description: "How workers reach the internet. Left out, nat is sent, the only value the API accepts for new clusters: workers use the VPC's NAT gateway and have no public IPs. Changing it replaces the cluster."},
+			"nat_gateway_id":         schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "The NAT gateway the workers use."},
+			"firewall_group_id":      schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "The cluster's firewall group, when the API reports one."},
+			"state":                  schema.StringAttribute{Computed: true, Description: "provisioning, running, failed, deleting or deleted."},
+			"customer_api_endpoint":  schema.StringAttribute{Computed: true, Description: "The Kubernetes API URL the kubeconfig points at. Null until the cluster is running and its kubeconfig is ready."},
 			"node_pool": schema.SingleNestedAttribute{
 				Required:    true,
 				Description: "The cluster's first node pool, created with it. Workers are cloud VMs, billed at their plan's price on top of the tier. replicas and autoscaling change in place; a new name or sku_code replaces the cluster (add pools with ibee_kubernetes_node_pool instead).",
@@ -600,6 +702,16 @@ func (m *kubernetesClusterModel) apply(ctx context.Context, out kubernetesCluste
 	m.State = kubernetesString(out.State)
 	m.CustomerAPIEndpoint = types.StringPointerValue(out.CustomerAPIEndpoint)
 	m.NodePool = kubernetesClusterPoolValue(ctx, m.NodePool, out)
+	m.UpgradedFromStd = types.BoolPointerValue(out.UpgradedFromStandard)
+	if out.Optimize != nil {
+		m.Optimize = types.BoolValue(out.Optimize.Enabled)
+	} else if !known(m.Optimize) {
+		m.Optimize = types.BoolValue(false)
+	}
+	// refresh reads registry_ids from the cluster's registry list.
+	if m.RegistryIDs.IsUnknown() || m.RegistryIDs.IsNull() {
+		m.RegistryIDs = types.SetValueMust(types.StringType, []attr.Value{})
+	}
 	if m.DeleteVpc.IsNull() || m.DeleteVpc.IsUnknown() {
 		m.DeleteVpc = types.BoolValue(false)
 	}
@@ -657,13 +769,25 @@ func kubernetesClusterPoolValue(ctx context.Context, prior types.Object, out kub
 	})
 }
 
-// refresh reads the cluster into m; found is false once it is gone.
+// refresh reads the cluster and its registry list into m; found is false once
+// it is gone.
 func (r *kubernetesClusterResource) refresh(ctx context.Context, m *kubernetesClusterModel) (bool, error) {
 	out, found, err := r.client.readKubernetesCluster(ctx, m.ID.ValueString())
 	if err != nil || !found {
 		return found, err
 	}
 	m.apply(ctx, out)
+	ids, supported, err := r.client.kubernetesClusterRegistryIDs(ctx, out.ID)
+	if err != nil {
+		return true, fmt.Errorf("read the cluster's registries: %w", err)
+	}
+	if supported {
+		set, diags := types.SetValueFrom(ctx, types.StringType, ids)
+		if diags.HasError() {
+			return true, fmt.Errorf("record the cluster's registries: %v", diags)
+		}
+		m.RegistryIDs = set
+	}
 	return true, nil
 }
 
@@ -702,6 +826,14 @@ func (r *kubernetesClusterResource) Create(ctx context.Context, req resource.Cre
 	}
 	if knownString(plan.Tier) {
 		body["tier"] = plan.Tier.ValueString()
+	}
+	// Contract 0.20.0. Sent only when they choose something, so a create without
+	// them is the same as before.
+	if known(plan.Optimize) && plan.Optimize.ValueBool() {
+		body["optimize"] = true
+	}
+	if ids := kubernetesSetStrings(ctx, plan.RegistryIDs); len(ids) > 0 {
+		body["registry_ids"] = ids
 	}
 	accepted, err := r.client.kubernetesChange(waitCtx, http.MethodPost, kubernetesClustersPath, body)
 	if err != nil {
@@ -756,19 +888,72 @@ func (r *kubernetesClusterResource) Update(ctx context.Context, req resource.Upd
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// Only the pool's size changes through the API; the delete_* choices and
+	waitCtx, cancel := context.WithTimeout(ctx, kubernetesTimeout(plan.Timeouts, "update"))
+	defer cancel()
+	id := state.ID.ValueString()
+	// fail records what the cluster is now, so state shows the changes that
+	// went through before the one that failed.
+	fail := func(summary string, err error) {
+		if found, readErr := r.refresh(ctx, &state); readErr != nil || !found {
+			warnClusterNotReread(resp, readErr)
+		}
+		resp.Diagnostics.AddError(summary, err.Error())
+		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	}
+	// Each change is its own API operation, in this order: the tier first (Optimize
+	// needs HA), then the pool's size, the registries (detaches before attaches,
+	// to stay within the registry limit) and Optimize. The delete_* choices and
 	// timeouts are only recorded.
-	if kubernetesSizeChanged(plan.NodePool, state.NodePool) {
-		waitCtx, cancel := context.WithTimeout(ctx, kubernetesTimeout(plan.Timeouts, "update"))
-		defer cancel()
-		err := r.client.resizeKubernetesNodePool(waitCtx, state.ID.ValueString(), objectString(state.NodePool, "id"),
-			objectInt64(plan.NodePool, "replicas"), objectObject(plan.NodePool, "autoscaling", kubernetesAutoscalingType.AttrTypes))
-		if err != nil {
-			resp.Diagnostics.AddError("Failed to resize the cluster's node pool", err.Error())
-			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	sent := false
+	if knownString(plan.Tier) && !plan.Tier.Equal(state.Tier) {
+		if err := r.client.upgradeKubernetesTier(waitCtx, id, plan.Tier.ValueString()); err != nil {
+			fail("Failed to upgrade the Kubernetes cluster's tier", err)
 			return
 		}
-	} else if req.Plan.Raw.IsFullyKnown() {
+		sent = true
+	}
+	if kubernetesSizeChanged(plan.NodePool, state.NodePool) {
+		err := r.client.resizeKubernetesNodePool(waitCtx, id, objectString(state.NodePool, "id"),
+			objectInt64(plan.NodePool, "replicas"), objectObject(plan.NodePool, "autoscaling", kubernetesAutoscalingType.AttrTypes))
+		if err != nil {
+			fail("Failed to resize the cluster's node pool", err)
+			return
+		}
+		sent = true
+	}
+	if known(plan.RegistryIDs) && !plan.RegistryIDs.Equal(state.RegistryIDs) {
+		want, have := kubernetesSetStrings(ctx, plan.RegistryIDs), kubernetesSetStrings(ctx, state.RegistryIDs)
+		for _, registryID := range have {
+			if !slices.Contains(want, registryID) {
+				if err := r.client.detachKubernetesRegistry(waitCtx, id, registryID); err != nil {
+					fail("Failed to detach a registry from the Kubernetes cluster", err)
+					return
+				}
+				sent = true
+			}
+		}
+		var added []string
+		for _, registryID := range want {
+			if !slices.Contains(have, registryID) {
+				added = append(added, registryID)
+			}
+		}
+		if len(added) > 0 {
+			if err := r.client.attachKubernetesRegistries(waitCtx, id, added); err != nil {
+				fail("Failed to attach registries to the Kubernetes cluster", err)
+				return
+			}
+			sent = true
+		}
+	}
+	if known(plan.Optimize) && !plan.Optimize.Equal(state.Optimize) {
+		if err := r.client.setKubernetesOptimize(waitCtx, id, plan.Optimize.ValueBool()); err != nil {
+			fail("Failed to turn Optimize "+map[bool]string{true: "on", false: "off"}[plan.Optimize.ValueBool()]+" for the Kubernetes cluster", err)
+			return
+		}
+		sent = true
+	}
+	if !sent && req.Plan.Raw.IsFullyKnown() {
 		// Only recorded settings changed and ModifyPlan kept the service's
 		// values: nothing to send or read.
 		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
@@ -776,11 +961,56 @@ func (r *kubernetesClusterResource) Update(ctx context.Context, req resource.Upd
 	}
 	found, err := r.refresh(ctx, &plan)
 	if err != nil || !found {
-		resp.Diagnostics.AddError("Failed to read updated Kubernetes cluster", fmt.Sprintf("cluster %s: found=%t %v", state.ID.ValueString(), found, err))
+		resp.Diagnostics.AddError("Failed to read updated Kubernetes cluster", fmt.Sprintf("cluster %s: found=%t %v", id, found, err))
 		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+// warnClusterNotReread notes that the cluster could not be read after a failed change,
+// so state keeps what it recorded before.
+func warnClusterNotReread(resp *resource.UpdateResponse, err error) {
+	detail := "The cluster was not found."
+	if err != nil {
+		detail = err.Error()
+	}
+	resp.Diagnostics.AddWarning("Kubernetes cluster not read after the failed change", "State keeps what it recorded before the apply: "+detail)
+}
+
+// kubernetesSetStrings is a known set's strings, sorted; nil for a null or
+// unknown set.
+func kubernetesSetStrings(ctx context.Context, set types.Set) []string {
+	if !known(set) {
+		return nil
+	}
+	var out []string
+	set.ElementsAs(ctx, &out, false)
+	sort.Strings(out)
+	return out
+}
+
+// kubernetesTierChange plans standard to ha in place and refuses ha to
+// standard: the API has no downgrade (422 tier_downgrade_unsupported), and
+// replacing the cluster for it would delete everything running on it.
+type kubernetesTierChange struct{}
+
+func (kubernetesTierChange) Description(context.Context) string {
+	return "standard to ha changes in place; ha to standard is refused."
+}
+
+func (m kubernetesTierChange) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (kubernetesTierChange) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.StateValue.IsNull() || !knownString(req.PlanValue) {
+		return
+	}
+	if req.StateValue.ValueString() == "ha" && req.PlanValue.ValueString() == "standard" {
+		resp.Diagnostics.AddAttributeError(req.Path, "An HA cluster can't go back to standard",
+			"The cluster's tier is ha, and the API has no way back to standard (422 tier_downgrade_unsupported). Set tier = \"ha\" (it may have been upgraded outside Terraform), or destroy the cluster and create a new one to run standard.")
+	}
 }
 
 var _ resource.ResourceWithModifyPlan = (*kubernetesClusterResource)(nil)
@@ -788,9 +1018,10 @@ var _ resource.ResourceWithModifyPlan = (*kubernetesClusterResource)(nil)
 // ModifyPlan keeps the service's values when a change only records settings
 // Terraform keeps (the delete_* choices and timeouts), as the first apply
 // after an import does. Without it the framework marks state,
-// customer_api_endpoint and the pool's state unknown for an update that sends
-// nothing. Every other in-place change is a pool resize, which moves them on,
-// and every other change replaces the cluster.
+// customer_api_endpoint, upgraded_from_standard and the pool's state unknown
+// for an update that sends nothing. The other in-place changes (a pool
+// resize, the tier upgrade, Optimize and the registries) move them on, and
+// every other change replaces the cluster.
 func (r *kubernetesClusterResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
@@ -798,18 +1029,30 @@ func (r *kubernetesClusterResource) ModifyPlan(ctx context.Context, req resource
 	var plan, state kubernetesClusterModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() || kubernetesSizeChanged(plan.NodePool, state.NodePool) {
+	if resp.Diagnostics.HasError() {
 		return
 	}
 	for _, pair := range [][2]types.String{
-		{plan.Name, state.Name}, {plan.SiteID, state.SiteID}, {plan.KubernetesVersion, state.KubernetesVersion}, {plan.Tier, state.Tier},
+		{plan.Name, state.Name}, {plan.SiteID, state.SiteID}, {plan.KubernetesVersion, state.KubernetesVersion},
 		{plan.NetworkMode, state.NetworkMode}, {plan.VpcID, state.VpcID}, {plan.SubnetID, state.SubnetID}, {plan.Connectivity, state.Connectivity},
 		{objectAttributeString(plan.NodePool, "name"), objectAttributeString(state.NodePool, "name")},
 		{objectAttributeString(plan.NodePool, "sku_code"), objectAttributeString(state.NodePool, "sku_code")},
 	} {
 		if !pair[0].Equal(pair[1]) {
-			return
+			return // a replacement: the new cluster's values are unknown
 		}
+	}
+	// The cluster stays. A tier that stays keeps upgraded_from_standard; the
+	// upgrade moves tier_sku_code to the HA SKU, which the API names.
+	if plan.Tier.Equal(state.Tier) {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("upgraded_from_standard"), state.UpgradedFromStd)...)
+	} else {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("tier_sku_code"), types.StringUnknown())...)
+	}
+	// An in-place change the API carries out moves the rest on.
+	if kubernetesSizeChanged(plan.NodePool, state.NodePool) || !plan.Tier.Equal(state.Tier) ||
+		(known(plan.Optimize) && !plan.Optimize.Equal(state.Optimize)) || (known(plan.RegistryIDs) && !plan.RegistryIDs.Equal(state.RegistryIDs)) {
+		return
 	}
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("state"), state.State)...)
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("customer_api_endpoint"), state.CustomerAPIEndpoint)...)
@@ -860,15 +1103,7 @@ func kubernetesClusterDeleteBody(ctx context.Context, state kubernetesClusterMod
 	if state.DeleteAllCreated.ValueBool() {
 		return map[string]any{"delete": map[string]any{"all": true}}
 	}
-	ids := func(set types.Set) []string {
-		var out []string
-		if set.IsNull() || set.IsUnknown() {
-			return nil
-		}
-		set.ElementsAs(ctx, &out, false)
-		sort.Strings(out)
-		return out
-	}
+	ids := func(set types.Set) []string { return kubernetesSetStrings(ctx, set) }
 	vpc, nat := state.DeleteVpc.ValueBool(), state.DeleteNatGateway.ValueBool()
 	lbs, volumes := ids(state.DeleteLBIDs), ids(state.DeleteVolumeIDs)
 	if !vpc && !nat && len(lbs) == 0 && len(volumes) == 0 {

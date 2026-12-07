@@ -35,6 +35,7 @@ func k8sTestClusterPlan(name string, pool types.Object) kubernetesClusterModel {
 		State: types.StringUnknown(), CustomerAPIEndpoint: types.StringUnknown(), NodePool: pool,
 		DeleteVpc: types.BoolValue(false), DeleteNatGateway: types.BoolValue(false), Timeouts: types.ObjectNull(kubernetesTimeoutsType.AttrTypes),
 		DeleteAllCreated: types.BoolValue(false), DeleteLBIDs: types.SetNull(types.StringType), DeleteVolumeIDs: types.SetNull(types.StringType),
+		UpgradedFromStd: types.BoolUnknown(), Optimize: types.BoolUnknown(), RegistryIDs: types.SetUnknown(types.StringType),
 	}
 }
 

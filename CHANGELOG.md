@@ -2,11 +2,51 @@
 
 ## 0.16.0 (unreleased)
 
-Adds the Kubernetes cluster delete choices of public API contract 0.19.0 and
-fixes `ibee_sites`.
+Moves the provider to public API contract 0.20.0. Adds the Kubernetes cluster
+delete choices (0.19.0), and the tier upgrade, Optimize, registries and
+kubeconfig access (0.20.0). Fixes `ibee_sites`.
 
-- `ibee_kubernetes_cluster`: destroy can also delete the load balancers and
-  Block Storage volumes the cluster created. New attributes:
+- `ibee_kubernetes_cluster` changes these in place, each through its own API
+  operation that the provider waits for:
+  - `tier` from `standard` to `ha` upgrades the running cluster
+    (`POST .../tier`). Billing is asked about the HA price first. There is no
+    way back: the API refuses `ha` to `standard`
+    (`tier_downgrade_unsupported`), so plan now refuses it. Before, the
+    provider planned a replacement, which would delete everything on the
+    cluster. To run standard again, destroy the cluster and create a new one.
+    New computed `upgraded_from_standard`.
+  - New `optimize`, optional, which is sent with the create when true. A
+    change turns it on (`POST .../optimize`) or off (`DELETE`); turning it
+    off deletes the usage collected so far. It is for HA clusters only, and
+    the API refuses it on standard (`optimize_requires_ha`).
+  - New `registry_ids`, optional: container registries of the workspace that
+    every namespace can pull from. It is sent with the create. A change
+    detaches each removed registry, then attaches the added ones in one
+    operation. It is read back from the cluster's registry list, leaving out
+    registries being detached.
+
+  Left out, `optimize` and `registry_ids` record what the API reports and
+  change nothing. A create that sets neither sends the same body as before.
+- New resource `ibee_kubernetes_cluster_access`: who may generate kubeconfigs
+  for a cluster.
+  - Takes `mode` (`owner`, `members` or `workspace`), `members` (a `user_id`
+    and a `role` each) and `owner_user_id`. Plan refuses `members` without
+    `mode = "members"`.
+  - Each change revokes the kubeconfigs it no longer allows, counted in
+    `revoked_on_last_change`.
+  - Destroy sets the cluster back to owner-only, which revokes everyone
+    else's kubeconfigs.
+  - Import with the cluster ID.
+- New data source `ibee_kubernetes_kubeconfigs`: a cluster's kubeconfigs
+  (name, owner, role, status, expiry and revocation), without their files.
+- `ibee_kubernetes_kubeconfig`: the description now says what the API does
+  since contract 0.18.1. Every read (each plan and apply) generates a new
+  admin kubeconfig that expires after 30 days and stays valid until it
+  expires or is revoked. It used to return the same permanent credential.
+
+- `ibee_kubernetes_cluster` (contract 0.19.0): destroy can also delete the
+  load balancers and Block Storage volumes the cluster created. New
+  attributes:
   - `delete_load_balancer_ids` and `delete_volume_ids` (sets of IDs, unset by
     default): the IDs the cluster's delete preview lists. An ID it doesn't
     list is refused (422 `not_cluster_resource`).

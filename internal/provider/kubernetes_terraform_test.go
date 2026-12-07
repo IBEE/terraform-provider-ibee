@@ -71,6 +71,7 @@ func TestTerraformKubernetes(t *testing.T) {
 	fixture := newK8sFixture(t)
 	server := httptest.NewServer(fixture)
 	defer server.Close()
+	extraCluster := "" // contract 0.20.0 settings in the cluster block
 	config := func(replicas, extraMax int, extra, deleteNetwork bool) {
 		count := 0
 		if extra {
@@ -101,7 +102,7 @@ resource "ibee_kubernetes_cluster" "web" {
   }
   delete_vpc         = %t
   delete_nat_gateway = %t
-  timeouts = {
+%s  timeouts = {
     create = "5m"
   }
 }
@@ -132,7 +133,7 @@ output "pool_count" {
 output "standard_sku" {
   value = data.ibee_kubernetes_plans.this.tiers.standard.sku_code
 }
-`, server.URL, replicas, deleteNetwork, deleteNetwork, count, extraMax))
+`, server.URL, replicas, deleteNetwork, deleteNetwork, extraCluster, count, extraMax))
 	}
 	plan := []string{"plan", "-detailed-exitcode", "-input=false", "-no-color"}
 	apply := []string{"apply", "-auto-approve", "-input=false", "-no-color"}
@@ -216,6 +217,63 @@ output "standard_sku" {
 	// Choosing the VPC and NAT gateway for destroy is only recorded.
 	config(3, 5, false, true)
 	recordOnly("0 added, 1 changed, 0 destroyed")
+	run(0, plan...)
+
+	// Contract 0.20.0, in place: standard to ha, Optimize on and a registry, with
+	// who may generate kubeconfigs and the kubeconfig list.
+	extraCluster = "  tier         = \"ha\"\n  optimize     = true\n  registry_ids = [\"reg-1\"]\n"
+	config(3, 5, false, true)
+	writeTestFile(t, filepath.Join(work, "access.tf"), `resource "ibee_kubernetes_cluster_access" "web" {
+  cluster_id = ibee_kubernetes_cluster.web.id
+  mode       = "members"
+  members    = [{ user_id = "user-a", role = "read" }]
+}
+data "ibee_kubernetes_kubeconfigs" "web" {
+  cluster_id = ibee_kubernetes_cluster.web.id
+  depends_on = [ibee_kubernetes_cluster_access.web]
+}
+output "kubeconfig_count" {
+  value = length(data.ibee_kubernetes_kubeconfigs.web.kubeconfigs)
+}
+output "upgraded" {
+  value = ibee_kubernetes_cluster.web.upgraded_from_standard
+}
+`)
+	out = run(0, apply...)
+	if !strings.Contains(out, "1 added, 1 changed, 0 destroyed") {
+		t.Fatalf("the tier, Optimize and registry change in place and the access setting is added:\n%s", out)
+	}
+	for _, request := range []string{"POST /kubernetes/clusters/c-1/tier", "POST /kubernetes/clusters/c-1/optimize", "POST /kubernetes/clusters/c-1/registries", "PUT /kubernetes/clusters/c-1/access"} {
+		if fixture.count(request) != 1 {
+			t.Fatalf("%s must be sent once: %v", request, fixture.requests)
+		}
+	}
+	if got := strings.TrimSpace(run(0, "output", "-raw", "upgraded")); got != "true" {
+		t.Fatalf("upgraded_from_standard = %q", got)
+	}
+	if got := strings.TrimSpace(run(0, "output", "-raw", "kubeconfig_count")); got != "2" {
+		t.Fatalf("kubeconfig_count = %q", got)
+	}
+	run(0, plan...)
+
+	// ha back to standard is refused at plan instead of replacing the cluster.
+	extraCluster = "  tier         = \"standard\"\n  optimize     = true\n  registry_ids = [\"reg-1\"]\n"
+	config(3, 5, false, true)
+	if out := strings.Join(strings.Fields(run(1, plan...)), " "); !strings.Contains(out, "An HA cluster can't go back to standard") {
+		t.Fatalf("plan must refuse ha to standard:\n%s", out)
+	}
+	extraCluster = "  tier         = \"ha\"\n  optimize     = true\n  registry_ids = [\"reg-1\"]\n"
+	config(3, 5, false, true)
+	run(0, plan...)
+
+	// Removing the access setting sets the cluster back to owner-only.
+	if err := os.Remove(filepath.Join(work, "access.tf")); err != nil {
+		t.Fatal(err)
+	}
+	out = run(0, apply...)
+	if !strings.Contains(out, "0 added, 0 changed, 1 destroyed") || !reflect.DeepEqual(fixture.lastBody("PUT /kubernetes/clusters/c-1/access"), map[string]any{"mode": "owner"}) {
+		t.Fatalf("destroying the access setting must reset it to owner-only:\n%s", out)
+	}
 	run(0, plan...)
 
 	// A Billing refusal shows the API's reason, and nothing is created.

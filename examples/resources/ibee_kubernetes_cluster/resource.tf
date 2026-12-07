@@ -7,6 +7,13 @@ resource "ibee_kubernetes_cluster" "web" {
   tier               = "standard"
   network_mode       = "create"
 
+  # Container registries every namespace can pull from, without image pull
+  # Secrets. Adding or removing one changes the cluster in place.
+  registry_ids = ["REGISTRY_ID"]
+
+  # Changing tier to "ha" later upgrades the cluster in place (no way back).
+  # optimize = true (HA only) suggests requests, limits and node sizes.
+
   # Changing replicas or autoscaling resizes the pool in place.
   node_pool = {
     name     = "workers"
