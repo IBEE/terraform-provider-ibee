@@ -43,7 +43,9 @@ resource "ibee_kubernetes_cluster" "web" {
     replicas = 2
   }
 
-  # Remove the VPC and NAT gateway with the cluster.
+  # Remove the VPC and NAT gateway with the cluster. If the cluster later gets
+  # load balancers (LoadBalancer Services), name them in delete_load_balancer_ids
+  # too, or use delete_all_created_resources = true on its own instead.
   delete_vpc         = true
   delete_nat_gateway = true
 }

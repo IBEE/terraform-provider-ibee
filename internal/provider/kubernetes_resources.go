@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -481,6 +482,9 @@ type kubernetesClusterModel struct {
 	NodePool            types.Object `tfsdk:"node_pool"`
 	DeleteVpc           types.Bool   `tfsdk:"delete_vpc"`
 	DeleteNatGateway    types.Bool   `tfsdk:"delete_nat_gateway"`
+	DeleteLBIDs         types.Set    `tfsdk:"delete_load_balancer_ids"`
+	DeleteVolumeIDs     types.Set    `tfsdk:"delete_volume_ids"`
+	DeleteAllCreated    types.Bool   `tfsdk:"delete_all_created_resources"`
 	Timeouts            types.Object `tfsdk:"timeouts"`
 }
 
@@ -502,7 +506,7 @@ func (r *kubernetesClusterResource) Schema(_ context.Context, _ resource.SchemaR
 	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	keepOrReplace := []planmodifier.String{stringplanmodifier.UseStateForUnknown(), stringplanmodifier.RequiresReplace()}
 	resp.Schema = schema.Schema{
-		Description: "A Managed Kubernetes cluster with its first node pool (node_pool). Create sends the cluster and waits for its operation (timeouts.create, 30m by default). Before anything is created the API asks Billing about the tier, the pool's workers and, with network_mode create, the NAT gateway; a refusal is shown as the API answers it, for example 402 billing_denied with billing_reason. The API has no cluster update: node_pool replicas and autoscaling change in place (a pool resize), and every other change replaces the cluster. Add more pools with ibee_kubernetes_node_pool. While another change runs on the cluster the API answers 409 operation_in_progress, and the provider sends the same request again until it is accepted or the timeout ends. A cluster whose create fails or times out stays in state, marked tainted. Destroy deletes the cluster, its control plane and its workers, and waits until the API no longer lists it; the VPC and NAT gateway it created are kept unless delete_vpc and delete_nat_gateway choose them. This resource never holds the kubeconfig: read it with the ibee_kubernetes_kubeconfig data source. Import with the cluster ID; node_pool is then the cluster's oldest pool. Requires a token with kubernetes.read and kubernetes.write." + networkBillingDescription,
+		Description: "A Managed Kubernetes cluster with its first node pool (node_pool). Create sends the cluster and waits for its operation (timeouts.create, 30m by default). Before anything is created the API asks Billing about the tier, the pool's workers and, with network_mode create, the NAT gateway; a refusal is shown as the API answers it, for example 402 billing_denied with billing_reason. The API has no cluster update: node_pool replicas and autoscaling change in place (a pool resize), and every other change replaces the cluster. Add more pools with ibee_kubernetes_node_pool. While another change runs on the cluster the API answers 409 operation_in_progress, and the provider sends the same request again until it is accepted or the timeout ends. A cluster whose create fails or times out stays in state, marked tainted. Destroy deletes the cluster, its control plane and its workers, and waits until the API no longer lists it. Of what the cluster created, only what you choose goes with it: its VPC and NAT gateway (delete_vpc, delete_nat_gateway), the load balancers and volumes its delete preview lists (delete_load_balancer_ids, delete_volume_ids), or all of them (delete_all_created_resources). A load balancer not chosen is kept as your own load balancer, and a volume not chosen stays in Block Storage; both keep billing. This resource never holds the kubeconfig: read it with the ibee_kubernetes_kubeconfig data source. Import with the cluster ID; node_pool is then the cluster's oldest pool. Requires a token with kubernetes.read and kubernetes.write." + networkBillingDescription,
 		Attributes: map[string]schema.Attribute{
 			"id":                    schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "Cluster ID."},
 			"name":                  schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "Lowercase letters, digits and hyphens, starting with a letter; unique in the workspace. Changing it replaces the cluster."},
@@ -530,10 +534,47 @@ func (r *kubernetesClusterResource) Schema(_ context.Context, _ resource.SchemaR
 					"state":       schema.StringAttribute{Computed: true, Description: "provisioning, ready, failed, deleting or deleted."},
 				},
 			},
-			"delete_vpc":         schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false), Description: "Destroy also deletes the VPC the cluster created (network_mode create). It needs delete_nat_gateway too: the API refuses the delete otherwise (422 vpc_needs_nat_gateway). A VPC that something besides the cluster's workers uses is kept anyway. Destroy uses the value saved in state, so apply a change before destroying. Changing it sends nothing to the API."},
-			"delete_nat_gateway": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false), Description: "Destroy also deletes the NAT gateway the cluster created. A NAT gateway something else uses is kept anyway. Destroy uses the value saved in state, so apply a change before destroying. Changing it sends nothing to the API."},
-			"timeouts":           kubernetesTimeoutsAttribute(),
+			"delete_vpc":                   schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false), Description: "Destroy also deletes the VPC the cluster created (network_mode create). It needs delete_nat_gateway too (422 vpc_needs_nat_gateway otherwise) and every load balancer the cluster created in delete_load_balancer_ids (422 vpc_has_load_balancers otherwise). A VPC that something besides the cluster's workers uses is kept anyway. Destroy uses the value saved in state, so apply a change before destroying. Changing it sends nothing to the API."},
+			"delete_nat_gateway":           schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false), Description: "Destroy also deletes the NAT gateway the cluster created. A NAT gateway something else uses is kept anyway. Destroy uses the value saved in state, so apply a change before destroying. Changing it sends nothing to the API."},
+			"delete_load_balancer_ids":     schema.SetAttribute{Optional: true, ElementType: types.StringType, Description: "Destroy also deletes these load balancers, which the cluster created for its LoadBalancer Services. Use the IDs the cluster's delete preview lists (getKubernetesClusterDeletePreview); an ID it doesn't list is refused (422 not_cluster_resource). A load balancer not named is kept as your own load balancer, with its address and no targets, and keeps billing. Destroy uses the value saved in state, so apply a change before destroying. Changing it sends nothing to the API."},
+			"delete_volume_ids":            schema.SetAttribute{Optional: true, ElementType: types.StringType, Description: "Destroy also deletes these Block Storage volumes, which the cluster created for its PersistentVolumeClaims; their data is erased. Use the IDs the cluster's delete preview lists (getKubernetesClusterDeletePreview); an ID it doesn't list is refused (422 not_cluster_resource). A volume not named stays in Block Storage with its data and keeps billing. Destroy uses the value saved in state, so apply a change before destroying. Changing it sends nothing to the API."},
+			"delete_all_created_resources": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false), Description: "Destroy also deletes everything the cluster created: its VPC and NAT gateway (when it created them), every load balancer and every volume, including ones created after you last looked. Volume data is erased. The API takes it alone, so leave delete_vpc, delete_nat_gateway, delete_load_balancer_ids and delete_volume_ids unset with it. A VPC or NAT gateway that something besides the cluster's workers uses is kept anyway. Destroy uses the value saved in state, so apply a change before destroying. Changing it sends nothing to the API."},
+			"timeouts":                     kubernetesTimeoutsAttribute(),
 		},
+	}
+}
+
+var _ resource.ResourceWithValidateConfig = (*kubernetesClusterResource)(nil)
+
+// ValidateConfig checks, at plan time, the request shape the API requires for
+// the destroy choices: delete_all_created_resources is sent alone.
+func (r *kubernetesClusterResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var all, vpc, nat types.Bool
+	var lbs, volumes types.Set
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("delete_all_created_resources"), &all)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("delete_vpc"), &vpc)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("delete_nat_gateway"), &nat)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("delete_load_balancer_ids"), &lbs)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("delete_volume_ids"), &volumes)...)
+	if resp.Diagnostics.HasError() || !known(all) || !all.ValueBool() {
+		return
+	}
+	others := []string{}
+	if known(vpc) && vpc.ValueBool() {
+		others = append(others, "delete_vpc")
+	}
+	if known(nat) && nat.ValueBool() {
+		others = append(others, "delete_nat_gateway")
+	}
+	if !lbs.IsNull() && (lbs.IsUnknown() || len(lbs.Elements()) > 0) {
+		others = append(others, "delete_load_balancer_ids")
+	}
+	if !volumes.IsNull() && (volumes.IsUnknown() || len(volumes.Elements()) > 0) {
+		others = append(others, "delete_volume_ids")
+	}
+	if len(others) > 0 {
+		resp.Diagnostics.AddAttributeError(path.Root("delete_all_created_resources"), "Conflicting destroy choices",
+			"delete_all_created_resources already deletes everything the cluster created, and the API takes it alone. Remove "+strings.Join(others, ", ")+", or set delete_all_created_resources = false.")
 	}
 }
 
@@ -542,7 +583,7 @@ func (r *kubernetesClusterResource) Configure(_ context.Context, req resource.Co
 }
 
 // apply records the cluster as the API answered it. The settings only Terraform
-// keeps (delete_vpc, delete_nat_gateway, timeouts) are left as they are.
+// keeps (the delete_* choices and timeouts) are left as they are.
 func (m *kubernetesClusterModel) apply(ctx context.Context, out kubernetesClusterAPI) {
 	m.ID = types.StringValue(out.ID)
 	m.Name = kubernetesString(out.Name)
@@ -564,6 +605,15 @@ func (m *kubernetesClusterModel) apply(ctx context.Context, out kubernetesCluste
 	}
 	if m.DeleteNatGateway.IsNull() || m.DeleteNatGateway.IsUnknown() {
 		m.DeleteNatGateway = types.BoolValue(false)
+	}
+	if m.DeleteAllCreated.IsNull() || m.DeleteAllCreated.IsUnknown() {
+		m.DeleteAllCreated = types.BoolValue(false)
+	}
+	if m.DeleteLBIDs.IsUnknown() {
+		m.DeleteLBIDs = types.SetNull(types.StringType)
+	}
+	if m.DeleteVolumeIDs.IsUnknown() {
+		m.DeleteVolumeIDs = types.SetNull(types.StringType)
 	}
 	if m.Timeouts.IsUnknown() {
 		m.Timeouts = types.ObjectNull(kubernetesTimeoutsType.AttrTypes)
@@ -706,8 +756,8 @@ func (r *kubernetesClusterResource) Update(ctx context.Context, req resource.Upd
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// Only the pool's size changes through the API; delete_vpc, delete_nat_gateway
-	// and timeouts are only recorded.
+	// Only the pool's size changes through the API; the delete_* choices and
+	// timeouts are only recorded.
 	if kubernetesSizeChanged(plan.NodePool, state.NodePool) {
 		waitCtx, cancel := context.WithTimeout(ctx, kubernetesTimeout(plan.Timeouts, "update"))
 		defer cancel()
@@ -736,7 +786,7 @@ func (r *kubernetesClusterResource) Update(ctx context.Context, req resource.Upd
 var _ resource.ResourceWithModifyPlan = (*kubernetesClusterResource)(nil)
 
 // ModifyPlan keeps the service's values when a change only records settings
-// Terraform keeps (delete_vpc, delete_nat_gateway, timeouts), as the first apply
+// Terraform keeps (the delete_* choices and timeouts), as the first apply
 // after an import does. Without it the framework marks state,
 // customer_api_endpoint and the pool's state unknown for an update that sends
 // nothing. Every other in-place change is a pool resize, which moves them on,
@@ -779,8 +829,8 @@ func (r *kubernetesClusterResource) Delete(ctx context.Context, req resource.Del
 	id := state.ID.ValueString()
 	// KubernetesClusterDelete: sent only when it chooses something, as configured.
 	var body any
-	if vpc, nat := state.DeleteVpc.ValueBool(), state.DeleteNatGateway.ValueBool(); vpc || nat {
-		body = map[string]any{"delete": map[string]any{"vpc": vpc, "nat_gateway": nat}}
+	if choice := kubernetesClusterDeleteBody(ctx, state); choice != nil {
+		body = choice
 	}
 	accepted, err := r.client.kubernetesChange(waitCtx, http.MethodDelete, kubernetesClusterPath(id), body)
 	if IsNotFound(err) {
@@ -801,10 +851,44 @@ func (r *kubernetesClusterResource) Delete(ctx context.Context, req resource.Del
 	}
 }
 
+// kubernetesClusterDeleteBody is the KubernetesClusterDelete body for the
+// choices saved in state: nil when nothing is chosen, {"all": true} alone for
+// delete_all_created_resources, and otherwise only the keys that choose
+// something, so a destroy that names no load balancer or volume sends the same
+// body as before contract 0.19.0.
+func kubernetesClusterDeleteBody(ctx context.Context, state kubernetesClusterModel) map[string]any {
+	if state.DeleteAllCreated.ValueBool() {
+		return map[string]any{"delete": map[string]any{"all": true}}
+	}
+	ids := func(set types.Set) []string {
+		var out []string
+		if set.IsNull() || set.IsUnknown() {
+			return nil
+		}
+		set.ElementsAs(ctx, &out, false)
+		sort.Strings(out)
+		return out
+	}
+	vpc, nat := state.DeleteVpc.ValueBool(), state.DeleteNatGateway.ValueBool()
+	lbs, volumes := ids(state.DeleteLBIDs), ids(state.DeleteVolumeIDs)
+	if !vpc && !nat && len(lbs) == 0 && len(volumes) == 0 {
+		return nil
+	}
+	choice := map[string]any{"vpc": vpc, "nat_gateway": nat}
+	if len(lbs) > 0 {
+		choice["load_balancers"] = lbs
+	}
+	if len(volumes) > 0 {
+		choice["volumes"] = volumes
+	}
+	return map[string]any{"delete": choice}
+}
+
 func (r *kubernetesClusterResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("delete_vpc"), false)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("delete_nat_gateway"), false)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("delete_all_created_resources"), false)...)
 }
 
 func objectAttributeString(object types.Object, name string) types.String {

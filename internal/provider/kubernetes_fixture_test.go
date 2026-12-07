@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,11 +25,13 @@ type k8sFixture struct {
 	ops      map[string]*k8sOperation
 	seq      int
 
-	pollsToFinish     int    // operation reads before it ends
-	failKind          string // an operation of this kind fails
-	busy              int    // changes to refuse with 409 operation_in_progress
-	kubeconfigPending int    // kubeconfig requests to answer 409 kubeconfig_pending
-	deniedName        string // a cluster create with this name is refused with 402
+	pollsToFinish     int      // operation reads before it ends
+	failKind          string   // an operation of this kind fails
+	busy              int      // changes to refuse with 409 operation_in_progress
+	kubeconfigPending int      // kubeconfig requests to answer 409 kubeconfig_pending
+	deniedName        string   // a cluster create with this name is refused with 402
+	made              []string // load balancer and volume IDs every cluster's delete preview lists
+	madeLBs           int      // how many of made, from the start, are load balancers
 
 	requests []string
 	bodies   map[string][]map[string]any
@@ -239,13 +242,44 @@ func (f *k8sFixture) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 					return
 				}
 				choice, _ := body["delete"].(map[string]any)
-				if err := k8sAllowed(choice, "vpc", "nat_gateway"); err != nil {
+				if err := k8sAllowed(choice, "all", "vpc", "nat_gateway", "load_balancers", "volumes"); err != nil {
 					invalid(err)
+					return
+				}
+				if choice["all"] == true && len(choice) > 1 {
+					invalid(fmt.Errorf("all is sent alone"))
 					return
 				}
 				if choice["vpc"] == true && choice["nat_gateway"] != true {
 					k8sError(w, http.StatusUnprocessableEntity, map[string]any{"error": "vpc_needs_nat_gateway", "message": "Deleting the VPC needs its NAT gateway deleted too."})
 					return
+				}
+				// f.made is what the cluster's delete preview lists: its first
+				// f.madeLBs entries are load balancers, the rest volumes.
+				lbs, volumes := f.made[:f.madeLBs], f.made[f.madeLBs:]
+				named := func(key string) map[any]bool {
+					list, _ := choice[key].([]any)
+					out := map[any]bool{}
+					for _, item := range list {
+						out[item] = true
+					}
+					return out
+				}
+				for key, listed := range map[string][]string{"load_balancers": lbs, "volumes": volumes} {
+					for item := range named(key) {
+						if !slices.Contains(listed, fmt.Sprint(item)) {
+							k8sError(w, http.StatusUnprocessableEntity, map[string]any{"error": "not_cluster_resource", "message": "The delete preview doesn't list it."})
+							return
+						}
+					}
+				}
+				if choice["vpc"] == true {
+					for _, lb := range lbs {
+						if !named("load_balancers")[lb] {
+							k8sError(w, http.StatusUnprocessableEntity, map[string]any{"error": "vpc_has_load_balancers", "message": "Deleting the VPC needs every load balancer the cluster created deleted too."})
+							return
+						}
+					}
 				}
 			}
 			cluster["state"] = "deleting"

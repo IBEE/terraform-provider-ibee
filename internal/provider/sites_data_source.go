@@ -25,7 +25,10 @@ type siteModel struct {
 	SiteID    types.String `tfsdk:"site_id"`
 	SiteCode  types.String `tfsdk:"site_code"`
 	Name      types.String `tfsdk:"name"`
-	Available types.Bool   `tfsdk:"available"`
+	Location  types.String `tfsdk:"location"`
+	RegionID  types.String `tfsdk:"region_id"`
+	CountryID types.String `tfsdk:"country_id"`
+	Timezone  types.String `tfsdk:"timezone"`
 }
 
 type sitesModel struct {
@@ -38,16 +41,20 @@ func (d *sitesDataSource) Metadata(_ context.Context, req datasource.MetadataReq
 
 func (d *sitesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Compute placement sites for cloud and GPU VMs. For VPC and reserved-IP availability, use ibee_network_sites.",
+		Description: "Compute placement sites for cloud and GPU VMs. Every listed site accepts VM creation. For VPC and reserved-IP availability, use ibee_network_sites.",
 		Attributes: map[string]schema.Attribute{
 			"sites": schema.ListNestedAttribute{
-				Computed: true,
+				Computed:    true,
+				Description: "The sites, as GET /compute/sites lists them.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
-						"site_id":   schema.StringAttribute{Computed: true},
-						"site_code": schema.StringAttribute{Computed: true, Description: "Short site code, when the catalog has one. ibee_kubernetes_plans lists site codes."},
-						"name":      schema.StringAttribute{Computed: true},
-						"available": schema.BoolAttribute{Computed: true},
+						"site_id":    schema.StringAttribute{Computed: true, Description: "Placement ID accepted by VM creation. Copy it exactly; do not substitute site_code, region_id or name."},
+						"site_code":  schema.StringAttribute{Computed: true, Description: "Short site code, when the catalog has one. ibee_kubernetes_plans lists site codes."},
+						"name":       schema.StringAttribute{Computed: true, Description: "Display name of the site."},
+						"location":   schema.StringAttribute{Computed: true, Description: "City or location label, as shown in the portal. Null when the catalog has none."},
+						"region_id":  schema.StringAttribute{Computed: true, Description: "ID of the region the site belongs to. Null when the catalog has none."},
+						"country_id": schema.StringAttribute{Computed: true, Description: "ID of the country the site is in. Null when the catalog has none."},
+						"timezone":   schema.StringAttribute{Computed: true, Description: "IANA time zone of the site. Null when the catalog has none."},
 					},
 				},
 			},
@@ -73,7 +80,10 @@ func (d *sitesDataSource) Read(ctx context.Context, _ datasource.ReadRequest, re
 			SiteID    string  `json:"site_id"`
 			SiteCode  *string `json:"site_code"`
 			Name      string  `json:"name"`
-			Available *bool   `json:"available"`
+			Location  *string `json:"location"`
+			RegionID  *string `json:"region_id"`
+			CountryID *string `json:"country_id"`
+			Timezone  *string `json:"timezone"`
 		} `json:"sites"`
 	}
 	if err := d.client.do(ctx, http.MethodGet, "/compute/sites", nil, &out); err != nil {
@@ -87,17 +97,15 @@ func (d *sitesDataSource) Read(ctx context.Context, _ datasource.ReadRequest, re
 	}
 	state := sitesModel{Sites: make([]siteModel, 0, len(*out.Sites))}
 	for _, s := range *out.Sites {
-		m := siteModel{
-			SiteID:   types.StringValue(s.SiteID),
-			SiteCode: types.StringPointerValue(s.SiteCode),
-			Name:     types.StringValue(s.Name),
-		}
-		if s.Available != nil {
-			m.Available = types.BoolValue(*s.Available)
-		} else {
-			m.Available = types.BoolNull()
-		}
-		state.Sites = append(state.Sites, m)
+		state.Sites = append(state.Sites, siteModel{
+			SiteID:    types.StringValue(s.SiteID),
+			SiteCode:  types.StringPointerValue(s.SiteCode),
+			Name:      types.StringValue(s.Name),
+			Location:  types.StringPointerValue(s.Location),
+			RegionID:  types.StringPointerValue(s.RegionID),
+			CountryID: types.StringPointerValue(s.CountryID),
+			Timezone:  types.StringPointerValue(s.Timezone),
+		})
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)

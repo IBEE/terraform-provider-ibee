@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.16.0 (unreleased)
+
+Adds the Kubernetes cluster delete choices of public API contract 0.19.0 and
+fixes `ibee_sites`.
+
+- `ibee_kubernetes_cluster`: destroy can also delete the load balancers and
+  Block Storage volumes the cluster created. New attributes:
+  - `delete_load_balancer_ids` and `delete_volume_ids` (sets of IDs, unset by
+    default): the IDs the cluster's delete preview lists. An ID it doesn't
+    list is refused (422 `not_cluster_resource`).
+  - `delete_all_created_resources` (default `false`): deletes the VPC and NAT
+    gateway (when the cluster created them), every load balancer and every
+    volume, including ones created after you last looked. The API takes it
+    alone, so it can't be combined with the other `delete_*` choices; plan
+    shows the conflict.
+
+  Nothing is sent for them unless you set them, so a destroy that names no
+  load balancer or volume sends the same body as before. Deleting the VPC now
+  also needs every load balancer the cluster created (422
+  `vpc_has_load_balancers`): a cluster with LoadBalancer Services and
+  `delete_vpc = true` needs their IDs in `delete_load_balancer_ids`, or
+  `delete_all_created_resources = true` instead. A load balancer not named is
+  kept as your own load balancer, and a volume not named stays in Block
+  Storage; both keep billing.
+- **Breaking:** `ibee_sites` no longer has `sites[*].available`. The API never
+  returned it, so it was always null. Every listed site accepts VM creation:
+  drop any `if site.available` filter on `ibee_sites` (`ibee_network_sites`
+  keeps its own `available`, which the networking service does return).
+- `ibee_sites`: sites now have `location`, `region_id`, `country_id` and
+  `timezone`, as the API lists them (null when the catalog has none).
+
 ## 0.15.0 (2026-12-07)
 
 Adds VPU VMs from public API contract 0.18.0 (first in 0.17.0).

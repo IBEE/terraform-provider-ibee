@@ -14,9 +14,15 @@ resource "ibee_kubernetes_cluster" "web" {
     replicas = 2
   }
 
-  # Also remove the VPC and NAT gateway the cluster created on destroy.
-  delete_vpc         = true
-  delete_nat_gateway = true
+  # Also remove the VPC and NAT gateway the cluster created on destroy. The VPC
+  # also needs every load balancer the cluster created, by the IDs its delete
+  # preview lists (otherwise 422 vpc_has_load_balancers).
+  delete_vpc               = true
+  delete_nat_gateway       = true
+  delete_load_balancer_ids = []
+  delete_volume_ids        = []
+  # Or remove everything the cluster created, volumes included, on its own:
+  # delete_all_created_resources = true
 
   timeouts = {
     create = "45m"

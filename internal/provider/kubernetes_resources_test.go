@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -33,6 +34,7 @@ func k8sTestClusterPlan(name string, pool types.Object) kubernetesClusterModel {
 		SubnetID: types.StringUnknown(), Connectivity: types.StringUnknown(), NatGatewayID: types.StringUnknown(), FirewallGroupID: types.StringUnknown(),
 		State: types.StringUnknown(), CustomerAPIEndpoint: types.StringUnknown(), NodePool: pool,
 		DeleteVpc: types.BoolValue(false), DeleteNatGateway: types.BoolValue(false), Timeouts: types.ObjectNull(kubernetesTimeoutsType.AttrTypes),
+		DeleteAllCreated: types.BoolValue(false), DeleteLBIDs: types.SetNull(types.StringType), DeleteVolumeIDs: types.SetNull(types.StringType),
 	}
 }
 
@@ -250,20 +252,35 @@ func TestKubernetesClusterResizesInPlace(t *testing.T) {
 
 func TestKubernetesClusterDeleteWithItsNetwork(t *testing.T) {
 	ctx := context.Background()
+	ids := func(values ...string) types.Set {
+		if values == nil {
+			return types.SetNull(types.StringType)
+		}
+		set, diags := types.SetValueFrom(ctx, types.StringType, values)
+		computeNoErrors(t, diags)
+		return set
+	}
 	for _, tc := range []struct {
-		name     string
-		vpc, nat bool
-		want     map[string]any
+		name          string
+		vpc, nat, all bool
+		lbs, volumes  types.Set
+		want          map[string]any
 	}{
-		{"keep", false, false, nil},
-		{"vpc and NAT", true, true, map[string]any{"delete": map[string]any{"vpc": true, "nat_gateway": true}}},
+		{"keep", false, false, false, ids(), ids(), nil},
+		{"empty ID lists keep", false, false, false, ids([]string{}...), ids([]string{}...), nil},
+		{"NAT only", false, true, false, ids(), ids(), map[string]any{"delete": map[string]any{"vpc": false, "nat_gateway": true}}},
+		{"volumes only", false, false, false, ids(), ids("vol-1"), map[string]any{"delete": map[string]any{"vpc": false, "nat_gateway": false, "volumes": []any{"vol-1"}}}},
+		{"vpc, NAT and load balancer", true, true, false, ids("lb-1"), ids(), map[string]any{"delete": map[string]any{"vpc": true, "nat_gateway": true, "load_balancers": []any{"lb-1"}}}},
+		{"all", false, false, true, ids(), ids(), map[string]any{"delete": map[string]any{"all": true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newK8sFixture(t)
+			fixture.made, fixture.madeLBs = []string{"lb-1", "vol-1"}, 1
 			r := &kubernetesClusterResource{client: computeTestClient(t, fixture.ServeHTTP)}
 			created, state := k8sCreate(t, r, k8sTestClusterPlan("web", k8sTestPool(int64p(2), nil)))
 			computeNoErrors(t, created.Diagnostics)
 			state.DeleteVpc, state.DeleteNatGateway = types.BoolValue(tc.vpc), types.BoolValue(tc.nat)
+			state.DeleteAllCreated, state.DeleteLBIDs, state.DeleteVolumeIDs = types.BoolValue(tc.all), tc.lbs, tc.volumes
 			fixture.busy = 1 // a node pool change is still running
 			del := resource.DeleteResponse{}
 			r.Delete(ctx, resource.DeleteRequest{State: computeState(t, r, state)}, &del)
@@ -292,6 +309,75 @@ func TestKubernetesClusterDeleteRelaysVPCRefusal(t *testing.T) {
 	r.Delete(context.Background(), resource.DeleteRequest{State: computeState(t, r, state)}, &del)
 	if !del.Diagnostics.HasError() || !strings.Contains(del.Diagnostics.Errors()[0].Detail(), "vpc_needs_nat_gateway") {
 		t.Fatalf("the API's refusal must be shown: %v", del.Diagnostics)
+	}
+}
+
+func TestKubernetesClusterDeleteRelaysLoadBalancerRefusals(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		lbs  []string
+		want string
+	}{
+		{"VPC without its load balancers", nil, "vpc_has_load_balancers"},
+		{"an ID the preview doesn't list", []string{"lb-other"}, "not_cluster_resource"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newK8sFixture(t)
+			fixture.made, fixture.madeLBs = []string{"lb-1", "vol-1"}, 1
+			r := &kubernetesClusterResource{client: computeTestClient(t, fixture.ServeHTTP)}
+			created, state := k8sCreate(t, r, k8sTestClusterPlan("web", k8sTestPool(int64p(2), nil)))
+			computeNoErrors(t, created.Diagnostics)
+			state.DeleteVpc, state.DeleteNatGateway = types.BoolValue(true), types.BoolValue(true)
+			state.DeleteLBIDs = types.SetNull(types.StringType)
+			if tc.lbs != nil {
+				set, diags := types.SetValueFrom(ctx, types.StringType, tc.lbs)
+				computeNoErrors(t, diags)
+				state.DeleteLBIDs = set
+			}
+			del := resource.DeleteResponse{}
+			r.Delete(ctx, resource.DeleteRequest{State: computeState(t, r, state)}, &del)
+			if !del.Diagnostics.HasError() || !strings.Contains(del.Diagnostics.Errors()[0].Detail(), tc.want) {
+				t.Fatalf("the API's refusal %s must be shown: %v", tc.want, del.Diagnostics)
+			}
+		})
+	}
+}
+
+func TestKubernetesClusterValidateConfigAllIsAlone(t *testing.T) {
+	ctx := context.Background()
+	r := &kubernetesClusterResource{}
+	for _, tc := range []struct {
+		name  string
+		edit  func(*kubernetesClusterModel)
+		error bool
+	}{
+		{"all alone", func(m *kubernetesClusterModel) { m.DeleteAllCreated = types.BoolValue(true) }, false},
+		{"all with false others", func(m *kubernetesClusterModel) {
+			m.DeleteAllCreated, m.DeleteVpc, m.DeleteNatGateway = types.BoolValue(true), types.BoolValue(false), types.BoolValue(false)
+		}, false},
+		{"all with the VPC", func(m *kubernetesClusterModel) {
+			m.DeleteAllCreated, m.DeleteVpc = types.BoolValue(true), types.BoolValue(true)
+		}, true},
+		{"all with volumes", func(m *kubernetesClusterModel) {
+			m.DeleteAllCreated = types.BoolValue(true)
+			m.DeleteVolumeIDs, _ = types.SetValueFrom(ctx, types.StringType, []string{"vol-1"})
+		}, true},
+		{"choices without all", func(m *kubernetesClusterModel) {
+			m.DeleteVpc, m.DeleteNatGateway = types.BoolValue(true), types.BoolValue(true)
+			m.DeleteLBIDs, _ = types.SetValueFrom(ctx, types.StringType, []string{"lb-1"})
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := k8sTestClusterPlan("web", k8sTestPool(int64p(2), nil))
+			tc.edit(&m)
+			st := computePlanState(t, r, m)
+			resp := resource.ValidateConfigResponse{}
+			r.ValidateConfig(ctx, resource.ValidateConfigRequest{Config: tfsdk.Config{Schema: st.Schema, Raw: st.Raw}}, &resp)
+			if resp.Diagnostics.HasError() != tc.error {
+				t.Fatalf("error = %v, want %v: %v", resp.Diagnostics.HasError(), tc.error, resp.Diagnostics)
+			}
+		})
 	}
 }
 
