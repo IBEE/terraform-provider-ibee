@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.15.0 (2026-12-07)
+
+Adds VPU VMs from public API contract 0.18.0 (first in 0.17.0).
+
+- New resource `ibee_vpu_vm`: a Linux VM with one video processing unit (VPU)
+  card (`/compute/vpu-vms`). Take `plan_id` from `ibee_compute_plans` with
+  `vm_type = "vpu"` and `template_id` from `ibee_images` with `vm_type =
+  "vpu"`. Create sends the plan's `cpu`, `ram_mb`, `disk_gb`, `vpu_model`,
+  `vpu_count` and `billing_catalog`; `vpu_count` and `vpu_model` are read
+  back. VPU VMs are billed hourly (`billing_interval` defaults to `HOURLY`)
+  and have no resize, so a `plan_id` change replaces the VM. After an import,
+  a configured plan of the VM's shape is only recorded; another plan is
+  refused before anything is sent. Destroy needs `delete_public_ip_action`,
+  as for cloud and GPU VMs. The API decides availability, limits and price.
+- New resources `ibee_vpu_vm_volume_attachment` and
+  `ibee_vpu_vm_backup_policy`, the same as their cloud and GPU forms.
+- `ibee_compute_plans`: plans have `vpu_count` and `vpu_model`; `vm_type` and
+  `ibee_images` `vm_type` accept `vpu`.
+- New example `examples/vpu`.
+
 ## 0.14.0 (2026-12-04)
 
 Moves the provider to public API contract 0.18.0 and adds API token management.

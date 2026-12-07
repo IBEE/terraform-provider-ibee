@@ -5,6 +5,7 @@ Each directory below is an independent Terraform configuration. Set the required
 | Area | Example |
 | --- | --- |
 | Compute | [compute](compute/main.tf) |
+| VPU VMs | [vpu](vpu/main.tf) ([notes](vpu/README.md)) |
 | Networking and load balancer | [networking](networking/main.tf) |
 | NAT gateway import | [nat-gateway-import](nat-gateway-import/main.tf) |
 | Block storage | [block-storage](block-storage/main.tf) |

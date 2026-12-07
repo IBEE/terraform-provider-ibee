@@ -28,6 +28,10 @@ func NewGpuVmVolumeAttachmentResource() resource.Resource {
 	return &vmVolumeAttachmentResource{vmType: "gpu"}
 }
 
+func NewVpuVmVolumeAttachmentResource() resource.Resource {
+	return &vmVolumeAttachmentResource{vmType: "vpu"}
+}
+
 var _ resource.ResourceWithImportState = (*vmVolumeAttachmentResource)(nil)
 
 type vmVolumeAttachmentModel struct {

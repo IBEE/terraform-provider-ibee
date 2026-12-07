@@ -87,7 +87,7 @@ provider "ibee" {
 }
 data "ibee_sites" "all" {}
 `, srv.URL)
-	for _, kind := range []string{"cloud", "gpu"} {
+	for _, kind := range []string{"cloud", "gpu", "vpu"} {
 		config += fmt.Sprintf(`
 data "ibee_compute_plans" "%[1]s" {
  vm_type = "%[1]s"
@@ -132,7 +132,7 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 	run(0, "plan", "-detailed-exitcode", "-input=false", "-no-color")
 	// The production-shaped hourly response (absent/null commitment_period)
 	// must also import and leave both cloud and GPU VM plans unchanged.
-	for _, kind := range []string{"cloud", "gpu"} {
+	for _, kind := range []string{"cloud", "gpu", "vpu"} {
 		address := "ibee_" + kind + "_vm.test"
 		run(0, "state", "rm", address)
 		run(0, "import", "-input=false", "-no-color", address, kind+"-vm-id")
@@ -141,7 +141,7 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 	// import plan records them in place, never replaces the VM, and the apply
 	// sends no resize because the VM already has the plan's shape.
 	recorded := run(2, "plan", "-detailed-exitcode", "-input=false", "-no-color")
-	for _, kind := range []string{"cloud", "gpu"} {
+	for _, kind := range []string{"cloud", "gpu", "vpu"} {
 		if !strings.Contains(recorded, "ibee_"+kind+"_vm.test will be updated in-place") || strings.Contains(recorded, "must be replaced") || strings.Contains(recorded, "delete_public_ip_action") {
 			t.Fatalf("imported %s VM must only record the values the read omits:\n%s", kind, recorded)
 		}
@@ -149,7 +149,7 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 	run(0, "apply", "-auto-approve", "-input=false", "-no-color")
 	run(0, "plan", "-detailed-exitcode", "-input=false", "-no-color")
 	f.mu.Lock()
-	for _, kind := range []string{"cloud", "gpu"} {
+	for _, kind := range []string{"cloud", "gpu", "vpu"} {
 		if f.resizes[kind] != 0 {
 			t.Errorf("recording the imported %s VM's plan sent a resize", kind)
 		}
@@ -168,7 +168,7 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 	}
 	f.mu.Unlock()
 	writeTestFile(t, filepath.Join(work, "main.tf"), config)
-	for _, kind := range []string{"cloud", "gpu"} {
+	for _, kind := range []string{"cloud", "gpu", "vpu"} {
 		for _, item := range []struct{ suffix, id string }{{"_vm", kind + "-vm-id"}, {"_vm_volume_attachment", kind + "-vm-id/" + kind + "-volume"}, {"_vm_backup_policy", kind + "-vm-id"}} {
 			address := "ibee_" + kind + item.suffix + ".test"
 			run(0, "state", "rm", address)
@@ -192,6 +192,9 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 			t.Fatalf("explicit hourly term did not replace imported monthly %s VM:\n%s", kind, replacement)
 		}
 	}
+	if strings.Contains(replacement, "ibee_vpu_vm.test must be replaced") {
+		t.Fatalf("the hourly VPU VM must not be replaced by its own term:\n%s", replacement)
+	}
 	writeTestFile(t, filepath.Join(work, "main.tf"), config)
 	run(0, "plan", "-detailed-exitcode", "-input=false", "-no-color")
 	// Portal changes must appear in the next plan. A schedule update converges after apply.
@@ -211,8 +214,9 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 		t.Error("retention-only update altered the imported hourly schedule")
 	}
 	f.mu.Unlock()
-	// A plan change resizes both VMs in place; nothing is replaced.
-	larger := strings.ReplaceAll(config, `-plan"`, `-plan-large"`)
+	// A plan change resizes the cloud and GPU VMs in place; nothing is replaced.
+	// VPU VMs have no resize; their plan change is checked below.
+	larger := strings.NewReplacer(`"cloud-plan"`, `"cloud-plan-large"`, `"gpu-plan"`, `"gpu-plan-large"`).Replace(config)
 	writeTestFile(t, filepath.Join(work, "main.tf"), larger)
 	resize := run(2, "plan", "-detailed-exitcode", "-input=false", "-no-color")
 	for _, kind := range []string{"cloud", "gpu"} {
@@ -229,6 +233,9 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 		if f.resizes[kind] != 1 || f.vms[kind]["cpu"] != float64(8) {
 			t.Errorf("%s resize not applied in place: resizes=%d vm=%v", kind, f.resizes[kind], f.vms[kind])
 		}
+	}
+	if f.resizes["vpu"] != 0 {
+		t.Errorf("the VPU VM was sent a resize")
 	}
 	f.mu.Unlock()
 	// Cleanup does not make a purchase-admission call, even after billing blocks creation.
@@ -261,7 +268,7 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 	withAction := strings.ReplaceAll(larger, " tags = [\"terraform\"]", " tags = [\"terraform\"]\n delete_public_ip_action = \"release\"")
 	writeTestFile(t, filepath.Join(work, "main.tf"), withAction)
 	added := run(2, "plan", "-detailed-exitcode", "-input=false", "-no-color")
-	for _, kind := range []string{"cloud", "gpu"} {
+	for _, kind := range []string{"cloud", "gpu", "vpu"} {
 		if !strings.Contains(added, "ibee_"+kind+"_vm.test will be updated in-place") || strings.Contains(added, "ibee_"+kind+"_vm.test must be replaced") {
 			t.Fatalf("adding delete_public_ip_action must be an in-place change for the %s VM:\n%s", kind, added)
 		}
@@ -277,10 +284,20 @@ resource "ibee_%[1]s_vm_backup_policy" "test" {
 			t.Errorf("adding delete_public_ip_action mutated the %s VM: resizes=%d", kind, f.resizes[kind])
 		}
 	}
+	if f.resizes["vpu"] != 0 {
+		t.Errorf("adding delete_public_ip_action sent the VPU VM a resize")
+	}
 	if f.deletes != deletes {
 		t.Errorf("a refused destroy plan sent %d VM deletes", f.deletes-deletes)
 	}
 	f.mu.Unlock()
+	// A VPU VM cannot be resized: another plan replaces it.
+	writeTestFile(t, filepath.Join(work, "main.tf"), strings.ReplaceAll(withAction, `"vpu-plan"`, `"vpu-plan-large"`))
+	vpuChange := run(2, "plan", "-detailed-exitcode", "-input=false", "-no-color")
+	if !strings.Contains(vpuChange, "ibee_vpu_vm.test must be replaced") || strings.Contains(vpuChange, "ibee_cloud_vm.test must be replaced") {
+		t.Fatalf("a VPU plan change must replace only the VPU VM:\n%s", vpuChange)
+	}
+	writeTestFile(t, filepath.Join(work, "main.tf"), withAction)
 	run(0, "destroy", "-auto-approve", "-input=false", "-no-color")
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -327,9 +344,15 @@ func (f *computeTerraformFixture) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		}
 		count := 0
 		model := ""
-		if kind == "gpu" {
+		vpuCount := 0
+		var vpuModel any
+		switch kind {
+		case "gpu":
 			count = 1
 			model = "A100"
+		case "vpu":
+			vpuCount = 1
+			vpuModel = "quadra-t1u"
 		}
 		var plans []any
 		for _, size := range []struct {
@@ -338,7 +361,7 @@ func (f *computeTerraformFixture) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		}{{"", 4, 8192, 80}, {"-large", 8, 16384, 160}} {
 			catalog := computeTestBillingCatalog(kind+"-sku"+size.suffix, 20)
 			catalog["plan_id"] = kind + "-plan" + size.suffix
-			plans = append(plans, map[string]any{"plan_id": kind + "-plan" + size.suffix, "name": kind + " plan", "code": kind + "-sku" + size.suffix, "cpu": size.cpu, "ram_mb": size.ram, "disk_gb": size.disk, "gpu_count": count, "gpu_model": model, "selectable": true, "pricing_status": "priced", "currency": "INR", "billing_interval": "HOURLY", "hourly_price_minor": 20, "monthly_price_minor": 12000, "site_id": "site", "billing_catalog": catalog})
+			plans = append(plans, map[string]any{"plan_id": kind + "-plan" + size.suffix, "name": kind + " plan", "code": kind + "-sku" + size.suffix, "cpu": size.cpu, "ram_mb": size.ram, "disk_gb": size.disk, "gpu_count": count, "gpu_model": model, "vpu_count": vpuCount, "vpu_model": vpuModel, "selectable": true, "pricing_status": "priced", "currency": "INR", "billing_interval": "HOURLY", "hourly_price_minor": 20, "monthly_price_minor": 12000, "site_id": "site", "billing_catalog": catalog})
 		}
 		send(map[string]any{"plans": plans})
 		return
@@ -355,7 +378,7 @@ func (f *computeTerraformFixture) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		send(map[string]any{"status": "succeeded"})
 		return
 	}
-	for _, kind := range []string{"cloud", "gpu"} {
+	for _, kind := range []string{"cloud", "gpu", "vpu"} {
 		vmBase := "/compute/" + kind + "-vms"
 		vmPath := vmBase + "/" + kind + "-vm-id"
 		snapshotPath := "/compute/" + kind + "-vm-snapshots/" + kind + "-snapshot-id"
@@ -376,6 +399,10 @@ func (f *computeTerraformFixture) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			catalog, ok := b["billing_catalog"].(map[string]any)
 			if !ok || catalog["billing_interval"] != "HOURLY" || catalog["committed"] != false || catalog["commitment_period"] != "HOURLY" {
 				http.Error(w, "purchase must preserve the complete selected catalog term", 400)
+				return
+			}
+			if _, gpu := b["gpu_model"]; kind == "vpu" && (b["vpu_model"] != "quadra-t1u" || b["vpu_count"] != float64(1) || gpu) {
+				http.Error(w, "a VPU VM must be created with the plan's vpu_model and no GPU", 422)
 				return
 			}
 			b["_id"] = kind + "-vm-id"

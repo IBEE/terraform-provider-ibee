@@ -109,6 +109,8 @@ type computePlan struct {
 	Selectable        bool           `json:"selectable"`
 	GpuCount          int64          `json:"gpu_count"`
 	GpuModel          string         `json:"gpu_model"`
+	VpuCount          int64          `json:"vpu_count"`
+	VpuModel          string         `json:"vpu_model"`
 	SiteID            string         `json:"site_id"`
 	BillingCatalog    map[string]any `json:"billing_catalog"`
 }
