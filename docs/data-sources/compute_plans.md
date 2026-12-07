@@ -42,5 +42,7 @@ data "ibee_compute_plans" "cloud" {
 | `plans.pricing_status` | `string` | Read-only |  |
 | `plans.ram_mb` | `number` | Read-only |  |
 | `plans.selectable` | `bool` | Read-only |  |
+| `plans.vpu_count` | `number` | Read-only | VPU cards in the plan: 1 for VPU plans, 0 for others. |
+| `plans.vpu_model` | `string` | Read-only | VPU card model for VPU plans (quadra-t1u or t408-u2); null for others. |
 | `site_id` | `string` | Optional | Restrict plans to one placement site. |
-| `vm_type` | `string` | Required | cloud or gpu. |
+| `vm_type` | `string` | Required | cloud, gpu or vpu. |

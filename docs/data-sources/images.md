@@ -29,4 +29,4 @@ data "ibee_images" "cloud" {
 | `images.os_type` | `string` | Read-only |  |
 | `images.template_id` | `string` | Read-only |  |
 | `site_id` | `string` | Optional | Restrict images to one placement site. |
-| `vm_type` | `string` | Required | cloud or gpu. |
+| `vm_type` | `string` | Required | cloud, gpu or vpu. |

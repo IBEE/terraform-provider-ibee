@@ -27,6 +27,7 @@ func NewCloudVmBackupPolicyResource() resource.Resource {
 	return &vmBackupPolicyResource{vmType: "cloud"}
 }
 func NewGpuVmBackupPolicyResource() resource.Resource { return &vmBackupPolicyResource{vmType: "gpu"} }
+func NewVpuVmBackupPolicyResource() resource.Resource { return &vmBackupPolicyResource{vmType: "vpu"} }
 
 var _ resource.ResourceWithImportState = (*vmBackupPolicyResource)(nil)
 

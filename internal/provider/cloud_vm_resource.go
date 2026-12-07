@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -28,9 +30,13 @@ type cloudVmResource struct {
 
 func NewCloudVmResource() resource.Resource { return &cloudVmResource{vmType: "cloud"} }
 func NewGpuVmResource() resource.Resource   { return &cloudVmResource{vmType: "gpu"} }
+
+// NewVpuVmResource is a VM with one video processing unit (VPU) card: the
+// cloud VM operations without resize, billed hourly, Linux only.
+func NewVpuVmResource() resource.Resource { return &cloudVmResource{vmType: "vpu"} }
 func (r *cloudVmResource) kind() string {
-	if r.vmType == "gpu" {
-		return "gpu"
+	if r.vmType == "gpu" || r.vmType == "vpu" {
+		return r.vmType
 	}
 	return "cloud"
 }
@@ -42,7 +48,8 @@ func (r *cloudVmResource) route(id string) string {
 	return p
 }
 
-type cloudVmModel struct {
+// vmCommon is every VM kind's settings; each kind adds its card fields.
+type vmCommon struct {
 	ID              types.String `tfsdk:"id"`
 	Name            types.String `tfsdk:"name"`
 	SiteID          types.String `tfsdk:"site_id"`
@@ -54,8 +61,6 @@ type cloudVmModel struct {
 	Cpu             types.Int64  `tfsdk:"cpu"`
 	RamMb           types.Int64  `tfsdk:"ram_mb"`
 	DiskGb          types.Int64  `tfsdk:"disk_gb"`
-	GpuCount        types.Int64  `tfsdk:"gpu_count"`
-	GpuModel        types.String `tfsdk:"gpu_model"`
 	Status          types.String `tfsdk:"status"`
 	PublicIP        types.String `tfsdk:"public_ip"`
 	PrivateIP       types.String `tfsdk:"private_ip"`
@@ -64,6 +69,47 @@ type cloudVmModel struct {
 	ReservedIPCatalog types.String `tfsdk:"delete_reserved_ip_billing_catalog"`
 	SSHKeyIDs         types.Set    `tfsdk:"ssh_key_ids"`
 	Tags              types.Set    `tfsdk:"tags"`
+}
+
+// cloudVmModel is the state of ibee_cloud_vm and ibee_gpu_vm, and the working
+// model of every kind: a VPU VM's card fields ride along untagged.
+type cloudVmModel struct {
+	vmCommon
+	GpuCount types.Int64  `tfsdk:"gpu_count"`
+	GpuModel types.String `tfsdk:"gpu_model"`
+	VpuCount types.Int64  `tfsdk:"-"`
+	VpuModel types.String `tfsdk:"-"`
+}
+
+// vpuVmModel is the state of ibee_vpu_vm.
+type vpuVmModel struct {
+	vmCommon
+	VpuCount types.Int64  `tfsdk:"vpu_count"`
+	VpuModel types.String `tfsdk:"vpu_model"`
+}
+
+// vmModelSource is a plan or state the model is read from.
+type vmModelSource interface {
+	Get(context.Context, any) diag.Diagnostics
+}
+
+// get reads this kind's state shape into the working model.
+func (r *cloudVmResource) get(ctx context.Context, src vmModelSource, m *cloudVmModel) diag.Diagnostics {
+	if r.kind() != "vpu" {
+		return src.Get(ctx, m)
+	}
+	var v vpuVmModel
+	d := src.Get(ctx, &v)
+	*m = cloudVmModel{vmCommon: v.vmCommon, GpuCount: types.Int64Null(), GpuModel: types.StringNull(), VpuCount: v.VpuCount, VpuModel: v.VpuModel}
+	return d
+}
+
+// set writes the working model in this kind's state shape.
+func (r *cloudVmResource) set(ctx context.Context, state *tfsdk.State, m *cloudVmModel) diag.Diagnostics {
+	if r.kind() != "vpu" {
+		return state.Set(ctx, m)
+	}
+	return state.Set(ctx, &vpuVmModel{vmCommon: m.vmCommon, VpuCount: m.VpuCount, VpuModel: m.VpuModel})
 }
 
 type cloudVmAPI struct {
@@ -84,6 +130,8 @@ type cloudVmAPI struct {
 	DiskGb         int64               `json:"disk_gb"`
 	GpuCount       int64               `json:"gpu_count"`
 	GpuModel       *string             `json:"gpu_model"`
+	VpuCount       int64               `json:"vpu_count"`
+	VpuModel       *string             `json:"vpu_model"`
 	SSHKeyIDs      *[]string           `json:"ssh_key_ids"`
 	Tags           *[]string           `json:"tags"`
 	BillingCatalog *computeBillingTerm `json:"billing_catalog"`
@@ -110,7 +158,7 @@ func (r *cloudVmResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 	createOnly := func(description string) schema.StringAttribute {
 		return schema.StringAttribute{Required: true, Description: description + " A change replaces the VM. The VM read does not return it, so after an import the next apply only records it.", PlanModifiers: []planmodifier.String{recordedOrReplace()}}
 	}
-	resp.Schema = schema.Schema{Description: "A " + r.kind() + " VM. A plan_id change resizes the VM in place and an ssh_key_ids change updates its access in place; the API decides whether a change is allowed. Other configuration changes replace the VM. Imports use the VM ID; the VM read does not return site_id, template_id, plan_id or (for older VMs) billing_interval, so the first apply after an import records them without changing the VM (it resizes only when the configured plan's cpu, ram_mb and disk_gb differ from the VM's).", Attributes: map[string]schema.Attribute{
+	attributes := map[string]schema.Attribute{
 		"id":   schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 		"name": required("VM name."), "site_id": createOnly("Placement site from ibee_sites."), "template_id": createOnly("Image template from ibee_images."), "os_distro": required("Image OS distribution."), "os_type": required("Operating system family, such as linux or windows."),
 		"plan_id":          schema.StringAttribute{Required: true, Description: "Plan from ibee_compute_plans. Create sends the plan's cpu, ram_mb and disk_gb. A change resizes the VM in place through the resize operation, which sends the new plan's cpu, ram_mb, disk_gb and billing_catalog with the VM's billing_interval term merged in; the API refuses changes it cannot make. The VM read does not return plan_id, so the provider records the plan of the last successful create or resize. After an import the first apply records the configured plan, resizing only when its cpu, ram_mb or disk_gb differ from the VM's."},
@@ -121,7 +169,20 @@ func (r *cloudVmResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 		"delete_reserved_ip_billing_catalog": schema.StringAttribute{Optional: true, Description: "Billing catalog entry of the Reserved IP that delete_public_ip_action = \"reserve\" creates, as a JSON object with its sku_id, copied unchanged from the IBEE Billing catalog (the provider never makes up prices or SKUs). Sent as reserved_ip_billing_catalog on destroy; required with reserve and checked at plan time. The API decides whether it is valid. Changing it sends nothing to the API."},
 		"ssh_key_ids":                        schema.SetAttribute{Optional: true, Computed: true, ElementType: types.StringType, PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown()}, Description: "Existing SSH key IDs, as the portal lists them. Changes are applied in place through the VM access operation (keys are added before others are removed)."},
 		"tags":                               schema.SetAttribute{Optional: true, Computed: true, ElementType: types.StringType, PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown(), setplanmodifier.RequiresReplace()}, Description: "VM tags. Changes replace the VM because the public API has no tag update operation."},
-	}}
+	}
+	description := "A " + r.kind() + " VM. A plan_id change resizes the VM in place and an ssh_key_ids change updates its access in place; the API decides whether a change is allowed. Other configuration changes replace the VM. Imports use the VM ID; the VM read does not return site_id, template_id, plan_id or (for older VMs) billing_interval, so the first apply after an import records them without changing the VM (it resizes only when the configured plan's cpu, ram_mb and disk_gb differ from the VM's)."
+	if r.kind() == "vpu" {
+		description = "A VPU VM: a Linux VM with one dedicated video processing unit (VPU) card of its plan's model, billed hourly. VPU VMs cannot be resized, so a plan_id change replaces the VM; an ssh_key_ids change updates its access in place. Other configuration changes replace the VM too. Imports use the VM ID; the VM read does not return site_id, template_id, plan_id or (for older VMs) billing_interval, so the first apply after an import records them without changing the VM (it fails if the configured plan's cpu, ram_mb and disk_gb differ from the VM's)."
+		delete(attributes, "gpu_count")
+		delete(attributes, "gpu_model")
+		attributes["vpu_count"] = schema.Int64Attribute{Computed: true, Description: "VPU cards on the VM: always 1."}
+		attributes["vpu_model"] = schema.StringAttribute{Computed: true, Description: "The plan's VPU card model, such as quadra-t1u or t408-u2."}
+		attributes["plan_id"] = schema.StringAttribute{Required: true, PlanModifiers: []planmodifier.String{recordedOrReplace()}, Description: "VPU plan from ibee_compute_plans with vm_type = \"vpu\". Create sends the plan's cpu, ram_mb, disk_gb, vpu_model and billing_catalog. VPU VMs cannot be resized, so a change replaces the VM. The VM read does not return plan_id; after an import the first apply records the configured plan."}
+		attributes["billing_interval"] = schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.String{billingIntervalDefault(), billingIntervalReplace()}, Description: "Billing term. VPU VMs are billed hourly only: HOURLY is the default and the API refuses any other term."}
+		attributes["os_type"] = schema.StringAttribute{Required: true, Description: "Operating system family: linux (VPU VMs run Linux only).", PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}}
+		attributes["template_id"] = createOnly("VPU image template from ibee_images with vm_type = \"vpu\".")
+	}
+	resp.Schema = schema.Schema{Description: description, Attributes: attributes}
 }
 
 // defaultBillingInterval is the term a new VM is created with when none is configured.
@@ -214,7 +275,7 @@ func (r *cloudVmResource) Configure(_ context.Context, req resource.ConfigureReq
 }
 func (r *cloudVmResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan cloudVmModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(r.get(ctx, req.Plan, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -238,9 +299,13 @@ func (r *cloudVmResource) Create(ctx context.Context, req resource.CreateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if r.kind() == "gpu" {
+	switch r.kind() {
+	case "gpu":
 		body["gpu_count"] = p.GpuCount
 		body["gpu_model"] = p.GpuModel
+	case "vpu":
+		body["vpu_count"] = p.VpuCount
+		body["vpu_model"] = p.VpuModel
 	}
 	var accepted operationAccepted
 	if err := r.client.doH(ctx, http.MethodPost, r.route(""), map[string]string{"X-Idempotency-Key": idempotencyKey()}, body, &accepted); err != nil {
@@ -257,6 +322,8 @@ func (r *cloudVmResource) Create(ctx context.Context, req resource.CreateRequest
 	plan.DiskGb = types.Int64Value(p.DiskGb)
 	plan.GpuCount = types.Int64Value(p.GpuCount)
 	plan.GpuModel = types.StringValue(p.GpuModel)
+	plan.VpuCount = types.Int64Value(p.VpuCount)
+	plan.VpuModel = types.StringValue(p.VpuModel)
 	plan.Status = types.StringValue(accepted.Status)
 	plan.PublicIP = types.StringNull()
 	plan.PrivateIP = types.StringNull()
@@ -266,7 +333,7 @@ func (r *cloudVmResource) Create(ctx context.Context, req resource.CreateRequest
 	if plan.Tags.IsUnknown() {
 		plan.Tags = types.SetNull(types.StringType)
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(r.set(ctx, &resp.State, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -282,7 +349,7 @@ func (r *cloudVmResource) Create(ctx context.Context, req resource.CreateRequest
 		resp.Diagnostics.AddError("Failed to refresh created VM", err.Error())
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(r.set(ctx, &resp.State, &plan)...)
 }
 
 // targetPlan reads the plan from the compute catalog and builds the
@@ -346,6 +413,11 @@ func (r *cloudVmResource) changePlan(ctx context.Context, state cloudVmModel, pl
 		if p.Cpu == state.Cpu.ValueInt64() && p.RamMb == state.RamMb.ValueInt64() && p.DiskGb == state.DiskGb.ValueInt64() {
 			return nil
 		}
+	}
+	if r.kind() == "vpu" {
+		// The plan modifier replaces a VPU VM whose recorded plan changes; this
+		// is an imported VM whose configured plan is not its size.
+		return fmt.Errorf("plan %q does not match the VM's cpu, ram_mb and disk_gb, and VPU VMs cannot be resized: set plan_id to the VM's plan; nothing was sent to the API", planID)
 	}
 	return r.resize(ctx, state, planID)
 }
@@ -423,6 +495,8 @@ func (r *cloudVmResource) refresh(ctx context.Context, state *cloudVmModel) erro
 	state.DiskGb = types.Int64Value(vm.DiskGb)
 	state.GpuCount = types.Int64Value(vm.GpuCount)
 	state.GpuModel = types.StringPointerValue(vm.GpuModel)
+	state.VpuCount = types.Int64Value(vm.VpuCount)
+	state.VpuModel = types.StringPointerValue(vm.VpuModel)
 	state.Status = types.StringValue(vm.Status)
 	state.PublicIP = types.StringPointerValue(vm.PublicIP)
 	state.PrivateIP = types.StringPointerValue(vm.PrivateIP)
@@ -446,7 +520,7 @@ func (r *cloudVmResource) refresh(ctx context.Context, state *cloudVmModel) erro
 }
 func (r *cloudVmResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state cloudVmModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(r.get(ctx, req.State, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -458,12 +532,12 @@ func (r *cloudVmResource) Read(ctx context.Context, req resource.ReadRequest, re
 		resp.Diagnostics.AddError("Failed to read VM", err.Error())
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(r.set(ctx, &resp.State, &state)...)
 }
 func (r *cloudVmResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state cloudVmModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(r.get(ctx, req.Plan, &plan)...)
+	resp.Diagnostics.Append(r.get(ctx, req.State, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -490,7 +564,7 @@ func (r *cloudVmResource) Update(ctx context.Context, req resource.UpdateRequest
 			resp.Diagnostics.AddError("Failed to refresh VM", err.Error())
 			return false
 		}
-		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		resp.Diagnostics.Append(r.set(ctx, &resp.State, &state)...)
 		return !resp.Diagnostics.HasError()
 	}
 	if !plan.PlanID.Equal(state.PlanID) {
@@ -511,7 +585,7 @@ func (r *cloudVmResource) Update(ctx context.Context, req resource.UpdateRequest
 }
 func (r *cloudVmResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state cloudVmModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(r.get(ctx, req.State, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}

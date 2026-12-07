@@ -39,6 +39,8 @@ type computePlanModel struct {
 	Currency          types.String `tfsdk:"currency"`
 	Selectable        types.Bool   `tfsdk:"selectable"`
 	GpuCount          types.Int64  `tfsdk:"gpu_count"`
+	VpuCount          types.Int64  `tfsdk:"vpu_count"`
+	VpuModel          types.String `tfsdk:"vpu_model"`
 }
 
 type computePlansModel struct {
@@ -59,7 +61,7 @@ func (d *computePlansDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 		Attributes: map[string]schema.Attribute{
 			"vm_type": schema.StringAttribute{
 				Required:    true,
-				Description: "cloud or gpu.",
+				Description: "cloud, gpu or vpu.",
 			},
 			"site_id": schema.StringAttribute{
 				Optional:    true,
@@ -85,6 +87,8 @@ func (d *computePlansDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 						"currency":            schema.StringAttribute{Computed: true},
 						"selectable":          schema.BoolAttribute{Computed: true},
 						"gpu_count":           schema.Int64Attribute{Computed: true},
+						"vpu_count":           schema.Int64Attribute{Computed: true, Description: "VPU cards in the plan: 1 for VPU plans, 0 for others."},
+						"vpu_model":           schema.StringAttribute{Computed: true, Description: "VPU card model for VPU plans (quadra-t1u or t408-u2); null for others."},
 					},
 				},
 			},
@@ -133,6 +137,8 @@ func (d *computePlansDataSource) Read(ctx context.Context, req datasource.ReadRe
 			Currency:          types.StringValue(p.Currency),
 			Selectable:        types.BoolValue(p.Selectable),
 			GpuCount:          types.Int64Value(p.GpuCount),
+			VpuCount:          types.Int64Value(p.VpuCount),
+			VpuModel:          optionalString(p.VpuModel),
 		})
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &cfg)...)
@@ -174,7 +180,7 @@ func (d *imagesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest,
 		Attributes: map[string]schema.Attribute{
 			"vm_type": schema.StringAttribute{
 				Required:    true,
-				Description: "cloud or gpu.",
+				Description: "cloud, gpu or vpu.",
 			},
 			"site_id": schema.StringAttribute{
 				Optional:    true,
@@ -243,4 +249,12 @@ func (d *imagesDataSource) Read(ctx context.Context, req datasource.ReadRequest,
 		})
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &cfg)...)
+}
+
+// optionalString is null where the catalog sends null (decoded as "").
+func optionalString(v string) types.String {
+	if v == "" {
+		return types.StringNull()
+	}
+	return types.StringValue(v)
 }
