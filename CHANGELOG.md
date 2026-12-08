@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.16.0 (unreleased)
+## 0.16.0 (2026-12-08)
 
 Moves the provider to public API contract 0.20.0. Adds the Kubernetes cluster
 delete choices (0.19.0), and the tier upgrade, Optimize, registries and
