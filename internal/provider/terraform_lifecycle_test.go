@@ -194,7 +194,7 @@ func (f *terraformFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	switch {
 	case path == "/compute/sites":
-		send(map[string]any{"sites": []map[string]any{{"site_id": "site-1", "name": "Fixture", "available": true}}})
+		send(map[string]any{"sites": []map[string]any{{"site_id": "site-1", "name": "Fixture", "location": "Fixture City", "timezone": "Asia/Kolkata"}}})
 	case path == "/compute/plans":
 		send(map[string]any{"plans": []map[string]any{{"plan_id": "plan-1", "code": "cloud-fixture", "name": "Fixture", "cpu": 2, "ram_mb": 2048, "disk_gb": 40, "hourly_price_minor": 100, "monthly_price_minor": 72000, "currency": "INR", "selectable": true, "pricing_status": "priced", "billing_interval": "hourly", "gpu_count": 0}}})
 	case path == "/compute/images":

@@ -1,5 +1,76 @@
 # Changelog
 
+## 0.16.0 (2026-12-08)
+
+Moves the provider to public API contract 0.20.0. Adds the Kubernetes cluster
+delete choices (0.19.0), and the tier upgrade, Optimize, registries and
+kubeconfig access (0.20.0). Fixes `ibee_sites`.
+
+- `ibee_kubernetes_cluster` changes these in place, each through its own API
+  operation that the provider waits for:
+  - `tier` from `standard` to `ha` upgrades the running cluster
+    (`POST .../tier`). Billing is asked about the HA price first. There is no
+    way back: the API refuses `ha` to `standard`
+    (`tier_downgrade_unsupported`), so plan now refuses it. Before, the
+    provider planned a replacement, which would delete everything on the
+    cluster. To run standard again, destroy the cluster and create a new one.
+    New computed `upgraded_from_standard`.
+  - New `optimize`, optional, which is sent with the create when true. A
+    change turns it on (`POST .../optimize`) or off (`DELETE`); turning it
+    off deletes the usage collected so far. It is for HA clusters only, and
+    the API refuses it on standard (`optimize_requires_ha`).
+  - New `registry_ids`, optional: container registries of the workspace that
+    every namespace can pull from. It is sent with the create. A change
+    detaches each removed registry, then attaches the added ones in one
+    operation. It is read back from the cluster's registry list, leaving out
+    registries being detached.
+
+  Left out, `optimize` and `registry_ids` record what the API reports and
+  change nothing. A create that sets neither sends the same body as before.
+- New resource `ibee_kubernetes_cluster_access`: who may generate kubeconfigs
+  for a cluster.
+  - Takes `mode` (`owner`, `members` or `workspace`), `members` (a `user_id`
+    and a `role` each) and `owner_user_id`. Plan refuses `members` without
+    `mode = "members"`.
+  - Each change revokes the kubeconfigs it no longer allows, counted in
+    `revoked_on_last_change`.
+  - Destroy sets the cluster back to owner-only, which revokes everyone
+    else's kubeconfigs.
+  - Import with the cluster ID.
+- New data source `ibee_kubernetes_kubeconfigs`: a cluster's kubeconfigs
+  (name, owner, role, status, expiry and revocation), without their files.
+- `ibee_kubernetes_kubeconfig`: the description now says what the API does
+  since contract 0.18.1. Every read (each plan and apply) generates a new
+  admin kubeconfig that expires after 30 days and stays valid until it
+  expires or is revoked. It used to return the same permanent credential.
+
+- `ibee_kubernetes_cluster` (contract 0.19.0): destroy can also delete the
+  load balancers and Block Storage volumes the cluster created. New
+  attributes:
+  - `delete_load_balancer_ids` and `delete_volume_ids` (sets of IDs, unset by
+    default): the IDs the cluster's delete preview lists. An ID it doesn't
+    list is refused (422 `not_cluster_resource`).
+  - `delete_all_created_resources` (default `false`): deletes the VPC and NAT
+    gateway (when the cluster created them), every load balancer and every
+    volume, including ones created after you last looked. The API takes it
+    alone, so it can't be combined with the other `delete_*` choices; plan
+    shows the conflict.
+
+  Nothing is sent for them unless you set them, so a destroy that names no
+  load balancer or volume sends the same body as before. Deleting the VPC now
+  also needs every load balancer the cluster created (422
+  `vpc_has_load_balancers`): a cluster with LoadBalancer Services and
+  `delete_vpc = true` needs their IDs in `delete_load_balancer_ids`, or
+  `delete_all_created_resources = true` instead. A load balancer not named is
+  kept as your own load balancer, and a volume not named stays in Block
+  Storage; both keep billing.
+- **Breaking:** `ibee_sites` no longer has `sites[*].available`. The API never
+  returned it, so it was always null. Every listed site accepts VM creation:
+  drop any `if site.available` filter on `ibee_sites` (`ibee_network_sites`
+  keeps its own `available`, which the networking service does return).
+- `ibee_sites`: sites now have `location`, `region_id`, `country_id` and
+  `timezone`, as the API lists them (null when the catalog has none).
+
 ## 0.15.0 (2026-12-07)
 
 Adds VPU VMs from public API contract 0.18.0 (first in 0.17.0).

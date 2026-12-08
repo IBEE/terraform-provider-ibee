@@ -2,12 +2,12 @@
 page_title: "ibee_kubernetes_cluster Resource - IBEE"
 subcategory: ""
 description: |-
-  A Managed Kubernetes cluster with its first node pool (node_pool). Create sends the cluster and waits for its operation (timeouts.create, 30m by default). Before anything is created the API asks Billing about the tier, the pool's workers and, with network_mode create, the NAT gateway; a refusal is shown as the API answers it, for example 402 billing_denied with billing_reason. The API has no cluster update: node_pool replicas and autoscaling change in place (a pool resize), and every other change replaces the cluster. Add more pools with ibee_kubernetes_node_pool. While another change runs on the cluster the API answers 409 operation_in_progress, and the provider sends the same request again until it is accepted or the timeout ends. A cluster whose create fails or times out stays in state, marked tainted. Destroy deletes the cluster, its control plane and its workers, and waits until the API no longer lists it; the VPC and NAT gateway it created are kept unless delete_vpc and delete_nat_gateway choose them. This resource never holds the kubeconfig: read it with the ibee_kubernetes_kubeconfig data source. Import with the cluster ID; node_pool is then the cluster's oldest pool. Requires a token with kubernetes.read and kubernetes.write. Mutations use upstream billing and lifecycle admission without client eligibility probes. Pricing, affordability, entitlement and quota enforcement remain authoritative on the server.
+  A Managed Kubernetes cluster with its first node pool (node_pool). Create sends the cluster and waits for its operation (timeouts.create, 30m by default). Before anything is created the API asks Billing about the tier, the pool's workers and, with network_mode create, the NAT gateway; a refusal is shown as the API answers it, for example 402 billing_denied with billing_reason. These change in place, each through its own API operation that the provider waits for: node_pool replicas and autoscaling (a pool resize), tier from standard to ha (an upgrade with no way back), optimize, and registry_ids. Every other change replaces the cluster. Add more pools with ibee_kubernetes_node_pool. While another change runs on the cluster the API answers 409 operation_in_progress, and the provider sends the same request again until it is accepted or the timeout ends. A cluster whose create fails or times out stays in state, marked tainted. Destroy deletes the cluster, its control plane and its workers, and waits until the API no longer lists it. Of what the cluster created, only what you choose goes with it: its VPC and NAT gateway (delete_vpc, delete_nat_gateway), the load balancers and volumes its delete preview lists (delete_load_balancer_ids, delete_volume_ids), or all of them (delete_all_created_resources). A load balancer not chosen is kept as your own load balancer, and a volume not chosen stays in Block Storage; both keep billing. This resource never holds the kubeconfig: read it with the ibee_kubernetes_kubeconfig data source. Import with the cluster ID; node_pool is then the cluster's oldest pool. Requires a token with kubernetes.read and kubernetes.write. Mutations use upstream billing and lifecycle admission without client eligibility probes. Pricing, affordability, entitlement and quota enforcement remain authoritative on the server.
 ---
 
 # ibee_kubernetes_cluster (Resource)
 
-A Managed Kubernetes cluster with its first node pool (node_pool). Create sends the cluster and waits for its operation (timeouts.create, 30m by default). Before anything is created the API asks Billing about the tier, the pool's workers and, with network_mode create, the NAT gateway; a refusal is shown as the API answers it, for example 402 billing_denied with billing_reason. The API has no cluster update: node_pool replicas and autoscaling change in place (a pool resize), and every other change replaces the cluster. Add more pools with ibee_kubernetes_node_pool. While another change runs on the cluster the API answers 409 operation_in_progress, and the provider sends the same request again until it is accepted or the timeout ends. A cluster whose create fails or times out stays in state, marked tainted. Destroy deletes the cluster, its control plane and its workers, and waits until the API no longer lists it; the VPC and NAT gateway it created are kept unless delete_vpc and delete_nat_gateway choose them. This resource never holds the kubeconfig: read it with the ibee_kubernetes_kubeconfig data source. Import with the cluster ID; node_pool is then the cluster's oldest pool. Requires a token with kubernetes.read and kubernetes.write. Mutations use upstream billing and lifecycle admission without client eligibility probes. Pricing, affordability, entitlement and quota enforcement remain authoritative on the server.
+A Managed Kubernetes cluster with its first node pool (node_pool). Create sends the cluster and waits for its operation (timeouts.create, 30m by default). Before anything is created the API asks Billing about the tier, the pool's workers and, with network_mode create, the NAT gateway; a refusal is shown as the API answers it, for example 402 billing_denied with billing_reason. These change in place, each through its own API operation that the provider waits for: node_pool replicas and autoscaling (a pool resize), tier from standard to ha (an upgrade with no way back), optimize, and registry_ids. Every other change replaces the cluster. Add more pools with ibee_kubernetes_node_pool. While another change runs on the cluster the API answers 409 operation_in_progress, and the provider sends the same request again until it is accepted or the timeout ends. A cluster whose create fails or times out stays in state, marked tainted. Destroy deletes the cluster, its control plane and its workers, and waits until the API no longer lists it. Of what the cluster created, only what you choose goes with it: its VPC and NAT gateway (delete_vpc, delete_nat_gateway), the load balancers and volumes its delete preview lists (delete_load_balancer_ids, delete_volume_ids), or all of them (delete_all_created_resources). A load balancer not chosen is kept as your own load balancer, and a volume not chosen stays in Block Storage; both keep billing. This resource never holds the kubeconfig: read it with the ibee_kubernetes_kubeconfig data source. Import with the cluster ID; node_pool is then the cluster's oldest pool. Requires a token with kubernetes.read and kubernetes.write. Mutations use upstream billing and lifecycle admission without client eligibility probes. Pricing, affordability, entitlement and quota enforcement remain authoritative on the server.
 
 <!-- Generated by scripts/generate_docs.py; edit schema descriptions in Go. -->
 
@@ -23,6 +23,13 @@ resource "ibee_kubernetes_cluster" "web" {
   tier               = "standard"
   network_mode       = "create"
 
+  # Container registries every namespace can pull from, without image pull
+  # Secrets. Adding or removing one changes the cluster in place.
+  registry_ids = ["REGISTRY_ID"]
+
+  # Changing tier to "ha" later upgrades the cluster in place (no way back).
+  # optimize = true (HA only) suggests requests, limits and node sizes.
+
   # Changing replicas or autoscaling resizes the pool in place.
   node_pool = {
     name     = "workers"
@@ -30,9 +37,15 @@ resource "ibee_kubernetes_cluster" "web" {
     replicas = 2
   }
 
-  # Also remove the VPC and NAT gateway the cluster created on destroy.
-  delete_vpc         = true
-  delete_nat_gateway = true
+  # Also remove the VPC and NAT gateway the cluster created on destroy. The VPC
+  # also needs every load balancer the cluster created, by the IDs its delete
+  # preview lists (otherwise 422 vpc_has_load_balancers).
+  delete_vpc               = true
+  delete_nat_gateway       = true
+  delete_load_balancer_ids = []
+  delete_volume_ids        = []
+  # Or remove everything the cluster created, volumes included, on its own:
+  # delete_all_created_resources = true
 
   timeouts = {
     create = "45m"
@@ -46,8 +59,11 @@ resource "ibee_kubernetes_cluster" "web" {
 | --- | --- | --- | --- |
 | `connectivity` | `string` | Optional, Defaulted | How workers reach the internet. Left out, nat is sent, the only value the API accepts for new clusters: workers use the VPC's NAT gateway and have no public IPs. Changing it replaces the cluster. |
 | `customer_api_endpoint` | `string` | Read-only | The Kubernetes API URL the kubeconfig points at. Null until the cluster is running and its kubeconfig is ready. |
+| `delete_all_created_resources` | `bool` | Optional, Defaulted | Destroy also deletes everything the cluster created: its VPC and NAT gateway (when it created them), every load balancer and every volume, including ones created after you last looked. Volume data is erased. The API takes it alone, so leave delete_vpc, delete_nat_gateway, delete_load_balancer_ids and delete_volume_ids unset with it. A VPC or NAT gateway that something besides the cluster's workers uses is kept anyway. Destroy uses the value saved in state, so apply a change before destroying. Changing it sends nothing to the API. |
+| `delete_load_balancer_ids` | `set(string)` | Optional | Destroy also deletes these load balancers, which the cluster created for its LoadBalancer Services. Use the IDs the cluster's delete preview lists (getKubernetesClusterDeletePreview); an ID it doesn't list is refused (422 not_cluster_resource). A load balancer not named is kept as your own load balancer, with its address and no targets, and keeps billing. Destroy uses the value saved in state, so apply a change before destroying. Changing it sends nothing to the API. |
 | `delete_nat_gateway` | `bool` | Optional, Defaulted | Destroy also deletes the NAT gateway the cluster created. A NAT gateway something else uses is kept anyway. Destroy uses the value saved in state, so apply a change before destroying. Changing it sends nothing to the API. |
-| `delete_vpc` | `bool` | Optional, Defaulted | Destroy also deletes the VPC the cluster created (network_mode create). It needs delete_nat_gateway too: the API refuses the delete otherwise (422 vpc_needs_nat_gateway). A VPC that something besides the cluster's workers uses is kept anyway. Destroy uses the value saved in state, so apply a change before destroying. Changing it sends nothing to the API. |
+| `delete_volume_ids` | `set(string)` | Optional | Destroy also deletes these Block Storage volumes, which the cluster created for its PersistentVolumeClaims; their data is erased. Use the IDs the cluster's delete preview lists (getKubernetesClusterDeletePreview); an ID it doesn't list is refused (422 not_cluster_resource). A volume not named stays in Block Storage with its data and keeps billing. Destroy uses the value saved in state, so apply a change before destroying. Changing it sends nothing to the API. |
+| `delete_vpc` | `bool` | Optional, Defaulted | Destroy also deletes the VPC the cluster created (network_mode create). It needs delete_nat_gateway too (422 vpc_needs_nat_gateway otherwise) and every load balancer the cluster created in delete_load_balancer_ids (422 vpc_has_load_balancers otherwise). A VPC that something besides the cluster's workers uses is kept anyway. Destroy uses the value saved in state, so apply a change before destroying. Changing it sends nothing to the API. |
 | `firewall_group_id` | `string` | Read-only | The cluster's firewall group, when the API reports one. |
 | `id` | `string` | Read-only | Cluster ID. |
 | `kubernetes_version` | `string` | Required | An exact Kubernetes release, vMAJOR.MINOR.PATCH, such as v1.37.1; the API lists the versions it offers. The API has no upgrade, so changing it replaces the cluster. |
@@ -63,15 +79,18 @@ resource "ibee_kubernetes_cluster" "web" {
 | `node_pool.replicas` | `number` | Optional | A fixed worker count. Set this or autoscaling, not both. Changing it resizes the pool in place. |
 | `node_pool.sku_code` | `string` | Required | The worker plan's SKU: the code of a cloud VM plan (ibee_compute_plans with vm_type = cloud) at the cluster's site. Every worker, autoscaled ones included, gets this plan. |
 | `node_pool.state` | `string` | Read-only | provisioning, ready, failed, deleting or deleted. |
+| `optimize` | `bool` | Optional, Defaulted | Whether Optimize reads the cluster's pods and their CPU and memory use (read-only: no Secrets, no logs, no changes) and suggests requests, limits and node sizes in the portal and the API. HA clusters only: the API refuses it on standard (optimize_requires_ha). Not billed. Sent with the create when true; a change turns it on or off in place. Turning it off deletes the usage collected so far. Left out, the provider records what the API reports and changes nothing. |
+| `registry_ids` | `set(string)` | Optional, Defaulted | Container registries of the cluster's workspace (ibee_container_registry IDs) that every namespace of the cluster can pull from without image pull Secrets of your own. Sent with the create; a change attaches the added registries in one operation and detaches each removed one. Attaching is not billed. Read back from the cluster's registry list, leaving out registries being detached. Left out, the provider records what the API reports and changes nothing; an empty set detaches them all. |
 | `site_id` | `string` | Optional, Defaulted | The site_id (ibee_sites) of a site whose site_code is in ibee_kubernetes_plans site_codes. Left out, the API creates the cluster at the site the Kubernetes service runs in, and that site is recorded. Changing it replaces the cluster. |
 | `state` | `string` | Read-only | provisioning, running, failed, deleting or deleted. |
 | `subnet_id` | `string` | Optional, Defaulted | With network_mode existing, the subnet of vpc_id to use (required by the API). With create, leave it out: the subnet the API makes is recorded. Changing it replaces the cluster. |
-| `tier` | `string` | Optional, Defaulted | standard runs one control-plane replica; ha runs three and spreads every pool's workers across hosts. Each is billed per cluster-hour (ibee_kubernetes_plans). The API default (standard) applies when omitted. Changing it replaces the cluster. |
+| `tier` | `string` | Optional, Defaulted | standard runs one control-plane replica; ha runs three and spreads every pool's workers across hosts. Each is billed per cluster-hour (ibee_kubernetes_plans). The API default (standard) applies when omitted. Changing standard to ha upgrades the running cluster in place (POST .../tier): its control plane grows to three replicas, no worker is replaced, and Billing is asked about the HA price first (402 billing_denied). There is no way back: the API refuses ha to standard (422 tier_downgrade_unsupported), so plan refuses it too instead of replacing the cluster. To run standard again, destroy the cluster and create a new one. |
 | `tier_sku_code` | `string` | Read-only | The tier's cluster SKU. |
 | `timeouts` | `single(object)` | Optional | How long Terraform waits for each change's operation. These waits do not use the provider's operation_timeout. When a wait ends, the API keeps working on the operation. |
 | `timeouts.create` | `string` | Optional | How long create waits for its operation, as a Go duration such as 45m or 1h. Defaults to 30m. |
 | `timeouts.delete` | `string` | Optional | How long destroy waits for its operation, as a Go duration such as 45m or 1h. Defaults to 30m. |
 | `timeouts.update` | `string` | Optional | How long an in-place resize waits for its operation, as a Go duration such as 45m or 1h. Defaults to 30m. |
+| `upgraded_from_standard` | `bool` | Read-only | True when the cluster was moved from standard to ha. Null when the API doesn't report it. |
 | `vpc_id` | `string` | Optional, Defaulted | With network_mode existing, the NAT VPC to use (required by the API). With create, leave it out: the VPC the API makes is recorded. Changing it replaces the cluster. |
 
 ## Import

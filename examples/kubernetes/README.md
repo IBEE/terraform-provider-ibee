@@ -25,8 +25,17 @@ This example creates the cluster and configures the Kubernetes provider from it 
 
 ## Changes and deletion
 
-- Changing `replicas` or `autoscaling` on either pool resizes it in place. `delete_vpc`, `delete_nat_gateway` and `timeouts` are only recorded. Any other change replaces the pool or the cluster.
-- `delete_vpc` and `delete_nat_gateway` are sent on destroy. The API refuses to delete the VPC without its NAT gateway (`vpc_needs_nat_gateway`), and keeps either one while something besides the cluster still uses it.
+- Changing `replicas` or `autoscaling` on either pool resizes it in place. So do these cluster settings, each through its own API operation:
+  - `tier` from `standard` to `ha`. This is an upgrade with no way back, so plan refuses `ha` to `standard`.
+  - `optimize`, which needs HA.
+  - `registry_ids`.
+
+  The `delete_*` choices and `timeouts` are only recorded. Any other change replaces the pool or the cluster.
+- Who else may generate kubeconfigs for the cluster is `ibee_kubernetes_cluster_access`, and `ibee_kubernetes_kubeconfigs` lists the kubeconfigs that exist, without their files. Each read of `ibee_kubernetes_kubeconfig` generates a new kubeconfig that expires after 30 days.
+- The `delete_*` choices are sent on destroy. Of what the cluster created, only what they name goes with it:
+  - `delete_vpc` and `delete_nat_gateway` for its VPC and NAT gateway. The API refuses to delete the VPC without its NAT gateway (`vpc_needs_nat_gateway`) or without every load balancer the cluster created (`vpc_has_load_balancers`), and keeps either one while something besides the cluster still uses it.
+  - `delete_load_balancer_ids` and `delete_volume_ids` for the load balancers and Block Storage volumes the cluster's delete preview lists. A load balancer not named is kept as your own; a volume not named stays in Block Storage with its data. Both keep billing.
+  - `delete_all_created_resources = true`, on its own, for all of them, including load balancers and volumes created after you last looked. Volume data is erased.
 - A failed create leaves the cluster in state, tainted, so the next apply replaces it.
 
 See the [cluster](../../docs/resources/kubernetes_cluster.md), [node pool](../../docs/resources/kubernetes_node_pool.md) and [kubeconfig](../../docs/data-sources/kubernetes_kubeconfig.md) documentation for every option.
