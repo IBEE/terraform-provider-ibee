@@ -39,7 +39,7 @@ export IBEE_TOKEN="your-api-token"
 export IBEE_WORKSPACE_ID="your-workspace-id"
 ```
 
-The provider also accepts `IBEE_API_TOKEN`, the variable the IBEE SDKs and CLI read, when `IBEE_TOKEN` is not set. Production is the default API environment. Set `IBEE_ENV=dev` to use the development API. Keep your token out of Terraform files and source control.
+The provider also accepts `IBEE_API_TOKEN`, the variable the IBEE SDKs and CLI read, when `IBEE_TOKEN` is not set. Keep your token out of Terraform files and source control.
 
 With a local development override, skip `terraform init` and use the local provider binary directly. When a Registry version is available, configure that version and initialize the project normally.
 

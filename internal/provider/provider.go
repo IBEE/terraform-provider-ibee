@@ -40,7 +40,7 @@ func (p *ibeeProvider) Metadata(_ context.Context, _ provider.MetadataRequest, r
 }
 func (p *ibeeProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{Description: "Manage IBEE infrastructure with Terraform.", Attributes: map[string]schema.Attribute{
-		"endpoint":          schema.StringAttribute{Optional: true, Description: "Public API base URL. Precedence: explicit value, IBEE_ENDPOINT, IBEE_BASE_URL, IBEE_ENV (dev/development uses https://api.ibee.co.in/v1; prod/production or unset uses https://api.ibee.ai/v1). HTTPS is required except for local test servers."},
+		"endpoint":          schema.StringAttribute{Optional: true, Description: "Public API base URL. Precedence: explicit value, IBEE_ENDPOINT, then IBEE_BASE_URL; the default is https://api.ibee.ai/v1. HTTPS is required except for local test servers."},
 		"token":             schema.StringAttribute{Optional: true, Sensitive: true, Description: "IBEE API token. Falls back to IBEE_TOKEN, then IBEE_API_TOKEN (the variable the IBEE SDKs and CLI read). Prefer an environment variable to avoid saving a token in configuration."},
 		"workspace_id":      schema.StringAttribute{Optional: true, Description: "Workspace identifier attached to every API request. Falls back to IBEE_WORKSPACE_ID."},
 		"organization_id":   schema.StringAttribute{Optional: true, DeprecationMessage: "organization_id is no longer used and will be removed in a future release.", Description: "Deprecated and unused."},
@@ -73,12 +73,10 @@ func configuredClient(cfg ibeeProviderModel) (*Client, diag.Diagnostics) {
 	}
 	if endpoint == "" {
 		switch strings.ToLower(strings.TrimSpace(os.Getenv("IBEE_ENV"))) {
-		case "dev", "development":
-			endpoint = "https://api.ibee.co.in/v1"
 		case "", "prod", "production":
 			endpoint = "https://api.ibee.ai/v1"
 		default:
-			diagnostics.AddError("Invalid IBEE_ENV", "Use dev, development, prod, or production, or set endpoint explicitly.")
+			diagnostics.AddError("Invalid IBEE_ENV", "Use prod or production, or set endpoint explicitly.")
 		}
 	}
 	endpoint = strings.TrimRight(endpoint, "/")

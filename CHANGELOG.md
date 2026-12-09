@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The provider names only the production API, `https://api.ibee.ai/v1`. `IBEE_ENV` accepts
+  `prod` or `production`; to use another endpoint, set `endpoint`, `IBEE_ENDPOINT` or
+  `IBEE_BASE_URL`.
+
 ## 0.16.0 (2026-12-08)
 
 Moves the provider to public API contract 0.20.0. Adds the Kubernetes cluster

@@ -30,7 +30,7 @@ Start with the [Terraform guide](guides/terraform.md), or browse the [examples](
 
 | Attribute | Type | Behavior | Description |
 | --- | --- | --- | --- |
-| `endpoint` | `string` | Optional | Public API base URL. Precedence: explicit value, IBEE_ENDPOINT, IBEE_BASE_URL, IBEE_ENV (dev/development uses https://api.ibee.co.in/v1; prod/production or unset uses https://api.ibee.ai/v1). HTTPS is required except for local test servers. |
+| `endpoint` | `string` | Optional | Public API base URL. Precedence: explicit value, IBEE_ENDPOINT, then IBEE_BASE_URL; the default is https://api.ibee.ai/v1. HTTPS is required except for local test servers. |
 | `operation_timeout` | `string` | Optional | Timeout for waiting on asynchronous operations, as a Go duration. Defaults to 20m. |
 | `organization_id` | `string` | Optional | Deprecated and unused. |
 | `request_timeout` | `string` | Optional | Timeout for each HTTP request, as a Go duration (for example 90s). Defaults to 90s. |

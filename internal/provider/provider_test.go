@@ -20,10 +20,10 @@ func TestProviderConfigDefaultsAndPrecedence(t *testing.T) {
 	if diags.HasError() || client.endpoint != "https://api.ibee.ai/v1" || client.operationTimeout != 20*time.Minute {
 		t.Fatalf("defaults: %+v %v", client, diags)
 	}
-	t.Setenv("IBEE_ENV", "dev")
+	t.Setenv("IBEE_ENV", "production")
 	client, diags = configuredClient(cfg)
-	if diags.HasError() || client.endpoint != "https://api.ibee.co.in/v1" {
-		t.Fatalf("dev: %v", diags)
+	if diags.HasError() || client.endpoint != "https://api.ibee.ai/v1" {
+		t.Fatalf("production: %v", diags)
 	}
 	t.Setenv("IBEE_BASE_URL", "https://base.example/v1")
 	t.Setenv("IBEE_ENDPOINT", "https://endpoint.example/v1")
@@ -60,10 +60,10 @@ func TestProviderRejectsInvalidConfiguration(t *testing.T) {
 			case "duration":
 				cfg.RequestTimeout = types.StringValue("ninety seconds")
 			case "empty-endpoint":
-				t.Setenv("IBEE_ENDPOINT", "https://api.ibee.co.in/v1")
+				t.Setenv("IBEE_ENDPOINT", "https://endpoint.example/v1")
 				cfg.Endpoint = types.StringValue(" ")
 			case "invalid-env":
-				t.Setenv("IBEE_ENV", "staging")
+				t.Setenv("IBEE_ENV", "dev")
 			}
 			if client, diags := configuredClient(cfg); !diags.HasError() || client != nil {
 				t.Fatalf("invalid configuration accepted: %v", diags)
