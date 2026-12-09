@@ -14,9 +14,6 @@ servers:
 - url: https://api.ibee.ai/v1
   description: IBEE production API gateway
   x-fern-server-name: Production
-- url: https://api.ibee.co.in/v1
-  description: IBEE development API gateway
-  x-fern-server-name: Development
 tags:
 - name: SecretManager
   description: Manage Secret Manager for a workspace - secret names, metadata, versions
@@ -14434,9 +14431,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: IBEE platform API token
-      description: IBEE platform API token. Production tokens start with `ibee_prod_key_`;
-        development tokens start with `ibee_dev_key_`. Use a token only with its matching
-        gateway environment.
+      description: IBEE platform API token. Tokens start with `ibee_prod_key_`.
   parameters:
     WorkspaceId:
       name: workspace_id
@@ -18115,7 +18110,7 @@ components:
           description: Public IPv4 address; null when the VM has none.
           type: string
           nullable: true
-          example: 103.149.10.42
+          example: 203.0.113.42
         private_ip:
           description: Private IPv4 address; null when none is assigned.
           type: string
@@ -18265,7 +18260,7 @@ components:
           description: Public IPv4 address; null when the VM has none.
           type: string
           nullable: true
-          example: 103.149.10.43
+          example: 203.0.113.43
         private_ip:
           description: Private IPv4 address; null when none is assigned.
           type: string
@@ -18418,7 +18413,7 @@ components:
           description: Public IPv4 address; null when the VM has none.
           type: string
           nullable: true
-          example: 103.149.10.43
+          example: 203.0.113.43
         private_ip:
           description: Private IPv4 address; null when none is assigned.
           type: string
@@ -23146,7 +23141,7 @@ components:
           description: Public IP addresses clients connect to. Empty until `frontend_ready`
             is true.
           example:
-          - 103.149.10.86
+          - 203.0.113.86
         configuration_ready:
           type: boolean
           description: The configuration has been applied.

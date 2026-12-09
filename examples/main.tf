@@ -6,7 +6,6 @@ terraform {
 }
 
 # Credentials and workspace come from IBEE_TOKEN / IBEE_WORKSPACE_ID.
-# Set IBEE_ENV=dev for the development API.
 provider "ibee" {}
 
 variable "site_id" {

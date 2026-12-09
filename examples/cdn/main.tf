@@ -51,5 +51,3 @@ output "domain_cname" {
 }
 
 # For a custom origin set origin_type = "custom" and origin_id to the origin's ID.
-# The inspected development gateway returned 404 for /cdn/origins; confirm that
-# route is deployed before selecting origin_type="custom".

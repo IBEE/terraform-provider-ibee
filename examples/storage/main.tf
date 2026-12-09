@@ -8,8 +8,7 @@ terraform {
   }
 }
 
-# Authentication uses IBEE_TOKEN and IBEE_WORKSPACE_ID. For the development
-# environment set IBEE_ENDPOINT=https://api.ibee.co.in/v1.
+# Authentication uses IBEE_TOKEN and IBEE_WORKSPACE_ID.
 provider "ibee" {}
 
 variable "bucket_name" {
