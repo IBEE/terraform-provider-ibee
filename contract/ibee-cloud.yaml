@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: IBEE Solutions API
-  version: 0.20.0
+  version: 0.20.1
   description: 'Public API reference for IBEE Solutions.
 
 
@@ -24364,8 +24364,10 @@ components:
           items:
             $ref: '#/components/schemas/KubernetesAccessMember'
         owner_user_id:
-          description: Moves ownership to this person. Left out, the owner stays.
+          description: Moves ownership to this person. `null` leaves the cluster without
+            an owner, for organization admins to manage. Left out, the owner stays.
           type: string
+          nullable: true
           minLength: 1
           maxLength: 128
       example:
