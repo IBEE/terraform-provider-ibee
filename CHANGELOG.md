@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 (2026-12-09)
 
 - The provider names only the production API, `https://api.ibee.ai/v1`. `IBEE_ENV` accepts
   `prod` or `production`; to use another endpoint, set `endpoint`, `IBEE_ENDPOINT` or
   `IBEE_BASE_URL`.
+- Public API contract 0.20.1.
 
 ## 0.16.0 (2026-12-08)
 
