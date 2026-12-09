@@ -6,8 +6,27 @@ on:
 permissions:
   contents: read
 jobs:
+  route-test:
+    if: >-
+      !cancelled() && github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' || (github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository))
+    permissions: {}
+    uses: relayrunner/actions/.github/workflows/relay.yml@705d718b517db4734bc71c91dfde2d52f55d6a52 # v1
+    with:
+      os: linux
+      depot: auto
+      blacksmith: auto
+      checklane: auto
+      github: ubuntu-latest
+
   test:
-    runs-on: ubuntu-latest
+    if: >-
+      !cancelled() && (needs.route-test.result == 'success' || needs.route-test.result == 'skipped')
+    needs: [route-test]
+    runs-on: >-
+      ${{ needs.route-test.result == 'skipped' && 'ubuntu-latest' ||
+        needs.route-test.outputs.runner }}
     strategy:
       matrix:
         terraform: ['1.11.4', '1.15.8']
