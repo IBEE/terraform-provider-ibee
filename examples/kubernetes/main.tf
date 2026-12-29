@@ -62,8 +62,10 @@ resource "ibee_kubernetes_node_pool" "batch" {
   }
 }
 
-# An administrator credential that can't be rotated or revoked. It is kept in
-# Terraform state: use an encrypted backend with restricted access.
+# An administrator credential: every read (each plan and apply) generates a new
+# kubeconfig that expires after 30 days. It is kept in Terraform state: use an
+# encrypted backend with restricted access, and revoke the ones you no longer
+# need (ibee_kubernetes_kubeconfigs lists them).
 data "ibee_kubernetes_kubeconfig" "web" {
   cluster_id = ibee_kubernetes_cluster.web.id
 }
