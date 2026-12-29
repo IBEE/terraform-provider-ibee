@@ -11,7 +11,7 @@ Take `PLAN_CODE` from `ibee_compute_plans` with `vm_type = "cloud"` at the clust
 
 ## The kubeconfig is kept in state
 
-`ibee_kubernetes_kubeconfig` returns an administrator credential for the cluster. Every read (each plan and apply) generates a new kubeconfig that expires after 30 days, and each one stays valid until it expires or is revoked. Terraform stores it in state and in saved plan files, so:
+`ibee_kubernetes_kubeconfig` returns an administrator credential for the cluster. Every read (each plan and apply) generates a new kubeconfig that expires after 30 days, and each one stays valid until it expires or is revoked. An API before contract 0.18.1 instead returns the same permanent credential on every read. Terraform stores it in state and in saved plan files, so:
 
 - use a remote backend that encrypts state and limits who can read it;
 - keep state and plan files out of source control and chat;
