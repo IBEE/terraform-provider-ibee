@@ -259,7 +259,7 @@ func (r *firewallRuleResource) Read(ctx context.Context, req resource.ReadReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	rules, err := r.group(ctx, state.GroupID.ValueString())
+	rule, err := r.client.readFirewallRule(ctx, state.GroupID.ValueString(), state.ID.ValueString())
 	if err != nil {
 		if IsNotFound(err) {
 			resp.State.RemoveResource(ctx)
@@ -268,14 +268,12 @@ func (r *firewallRuleResource) Read(ctx context.Context, req resource.ReadReques
 		resp.Diagnostics.AddError("Failed to read firewall group", err.Error())
 		return
 	}
-	for _, rule := range rules {
-		if rule.RuleID == state.ID.ValueString() {
-			resp.Diagnostics.Append(firewallRuleState(ctx, &state, rule)...)
-			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-			return
-		}
+	if rule == nil {
+		resp.State.RemoveResource(ctx)
+		return
 	}
-	resp.State.RemoveResource(ctx)
+	resp.Diagnostics.Append(firewallRuleState(ctx, &state, *rule)...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 func (r *firewallRuleResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan firewallRuleModel

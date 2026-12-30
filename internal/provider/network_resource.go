@@ -47,6 +47,7 @@ type networkResource struct {
 	// listIdentity is the input attribute used to find an entry in a list.
 	listIdentity          string
 	listPage              bool
+	shareFirewallPages    bool
 	waitReady, waitDelete bool
 	createResultID        func(networkValues, map[string]any) (string, error)
 	readTransform         func(networkValues, map[string]any) (map[string]any, error)
@@ -275,6 +276,21 @@ func (r *networkResource) merge(v networkValues, out map[string]any) error {
 	}
 	return nil
 }
+func (c *Client) networkList(ctx context.Context, target string) ([]map[string]any, error) {
+	var raw json.RawMessage
+	if err := c.do(ctx, http.MethodGet, target, nil, &raw); err != nil {
+		return nil, err
+	}
+	var items []map[string]any
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, fmt.Errorf("API returned an empty list response")
+	}
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, fmt.Errorf("invalid list response: %w", err)
+	}
+	return items, nil
+}
+
 func (r *networkResource) fetch(ctx context.Context, v networkValues) (map[string]any, error) {
 	p := r.readPath(v)
 	if r.list {
@@ -287,16 +303,19 @@ func (r *networkResource) fetch(ctx context.Context, v networkValues) (map[strin
 			if r.listPage {
 				target = fmt.Sprintf("%s?limit=100&skip=%d", p, skip)
 			}
-			var raw json.RawMessage
-			if err := r.client.do(ctx, http.MethodGet, target, nil, &raw); err != nil {
+			if r.shareFirewallPages {
+				item, count, err := r.client.readFirewallAttachment(ctx, target, ident)
+				if err != nil || item != nil {
+					return item, err
+				}
+				if !r.listPage || count < 100 {
+					break
+				}
+				continue
+			}
+			items, err := r.client.networkList(ctx, target)
+			if err != nil {
 				return nil, err
-			}
-			var items []map[string]any
-			if len(raw) == 0 || string(raw) == "null" {
-				return nil, fmt.Errorf("API returned an empty list response")
-			}
-			if err := json.Unmarshal(raw, &items); err != nil {
-				return nil, fmt.Errorf("invalid list response: %w", err)
 			}
 			for _, out := range items {
 				if out[r.idField] == ident {
@@ -394,13 +413,17 @@ func (r *networkResource) Create(ctx context.Context, req resource.CreateRequest
 	}
 	resp.Diagnostics.Append(r.set(ctx, &resp.State, v)...)
 }
-func (r *networkResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+
+// Only Read's private copy may share pages. Refreshes after writes and
+// deletion polling always issue their own requests.
+func (r networkResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var object types.Object
 	resp.Diagnostics.Append(req.State.Get(ctx, &object)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	v := networkObject(object)
+	r.shareFirewallPages = r.name == "firewall_attachment"
 	if err := r.refresh(ctx, v, false); err != nil {
 		if IsNotFound(err) {
 			resp.State.RemoveResource(ctx)

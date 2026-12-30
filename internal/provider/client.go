@@ -17,6 +17,14 @@ import (
 
 // Client uses public API authentication; trusted tenant headers belong to the gateway.
 type Client struct {
+	clientSettings
+	firewallRules firewallReads[firewallRuleLookup]
+	firewallPages firewallReads[firewallPageLookup]
+}
+
+// Keep request settings separate from the locks so a shared GET can pin its
+// identity for every attempt, without copying any synchronization state.
+type clientSettings struct {
 	endpoint         string
 	token            string
 	workspaceID      string
@@ -28,12 +36,12 @@ type Client struct {
 }
 
 func NewClient(endpoint, token, workspaceID string) *Client {
-	return &Client{
+	return &Client{clientSettings: clientSettings{
 		endpoint: strings.TrimRight(endpoint, "/"), token: token, workspaceID: workspaceID,
 		userAgent:        "terraform-provider-ibee/dev",
 		http:             &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		operationTimeout: 20 * time.Minute, pollInterval: 2 * time.Second, retryDelay: 250 * time.Millisecond,
-	}
+	}}
 }
 
 type apiError struct {
@@ -149,6 +157,14 @@ func (c *Client) doH(ctx context.Context, method, requestPath string, headers ma
 		if err != nil {
 			return fmt.Errorf("encode API request: %w", err)
 		}
+	}
+	// Even an unsuccessful write may have reached the server. Don't let
+	// refreshes join reads from before or during a mutation.
+	if method != http.MethodGet && method != http.MethodHead {
+		c.firewallRules.beginWrite()
+		c.firewallPages.beginWrite()
+		defer c.firewallRules.endWrite()
+		defer c.firewallPages.endWrite()
 	}
 	var data []byte
 	for attempt := 0; ; attempt++ {
