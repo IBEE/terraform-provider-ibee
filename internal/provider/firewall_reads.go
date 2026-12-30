@@ -12,8 +12,8 @@ import (
 
 // firewallReads shares only overlapping, read-only refreshes. The key is
 // the group ID for rules or the complete path (including skip) for a page.
-// The only shared results are lookup functions. Decoded rows stay private
-// to those functions, which return a fresh copy of just the requested row.
+// Only successful lookups are shared. A sole reader owns the decoded
+// inventory. Concurrent readers get private copies of their matched rows.
 type firewallReads[T firewallRuleLookup | firewallPageLookup] struct {
 	mu      sync.Mutex
 	writers int
@@ -25,6 +25,7 @@ type firewallRead[T any] struct {
 	done    chan struct{}
 	cancel  context.CancelFunc
 	waiters int
+	shared  bool
 	lookup  T
 	err     error
 }
@@ -42,18 +43,19 @@ func (r *firewallReads[T]) endWrite() {
 	r.mu.Unlock()
 }
 
-func (r *firewallReads[T]) get(ctx context.Context, key string, c *Client, load func(*Client, context.Context, string) (T, error)) (T, error) {
-	var zero T
+func (r *firewallReads[T]) get(ctx context.Context, key string, c *Client, load func(*Client, context.Context, string) (T, error)) (lookup T, shared bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return zero, err
+		return nil, false, err
 	}
 	r.mu.Lock()
 	if r.writers != 0 {
 		r.mu.Unlock()
-		return load(c, ctx, key)
+		lookup, err = load(c, ctx, key)
+		return lookup, false, err
 	}
 	call := r.pending[key]
-	if call == nil || call.client.clientSettings != c.clientSettings {
+	first := call == nil || call.client.clientSettings != c.clientSettings
+	if first {
 		if r.pending == nil {
 			r.pending = make(map[string]*firewallRead[T])
 		}
@@ -61,7 +63,7 @@ func (r *firewallReads[T]) get(ctx context.Context, key string, c *Client, load 
 		// leave cancels the shared request, including any retry backoff.
 		// Authentication comes from the client. Never attach the first
 		// caller's private context values to other readers' work.
-		shared, cancel := context.WithCancel(context.Background())
+		requestCtx, cancel := context.WithCancel(context.Background())
 		call = &firewallRead[T]{
 			client: Client{clientSettings: c.clientSettings},
 			done:   make(chan struct{}),
@@ -70,11 +72,14 @@ func (r *firewallReads[T]) get(ctx context.Context, key string, c *Client, load 
 		r.pending[key] = call
 		go func() {
 			defer cancel()
-			call.lookup, call.err = load(&call.client, shared, key)
+			call.lookup, call.err = load(&call.client, requestCtx, key)
 			r.mu.Lock()
 			if r.pending[key] == call {
 				delete(r.pending, key)
 			}
+			// No new reader can join after removal. Publish ownership
+			// before waking readers, independently of later cancellations.
+			call.shared = call.waiters > 1
 			close(call.done)
 			r.mu.Unlock()
 		}()
@@ -85,14 +90,16 @@ func (r *firewallReads[T]) get(ctx context.Context, key string, c *Client, load 
 	select {
 	case <-call.done:
 		if err := ctx.Err(); err != nil {
-			return zero, err
+			return nil, false, err
 		}
-		if api, ok := call.err.(*apiError); ok {
-			own := *api
-			own.FieldErrors = slices.Clone(api.FieldErrors)
-			return zero, &own
+		if call.err != nil && !first {
+			// A failed GET (especially a 404) only describes the initiating
+			// read. Other callers get their own normal attempt and retry
+			// budget. Bypass coalescing and retain the settings they joined.
+			lookup, err = load(&call.client, ctx, key)
+			return lookup, false, err
 		}
-		return call.lookup, call.err
+		return call.lookup, call.shared, call.err
 	case <-ctx.Done():
 		r.mu.Lock()
 		call.waiters--
@@ -103,15 +110,15 @@ func (r *firewallReads[T]) get(ctx context.Context, key string, c *Client, load 
 			call.cancel()
 		}
 		r.mu.Unlock()
-		return zero, ctx.Err()
+		return nil, false, ctx.Err()
 	}
 }
 
 type firewallRuleLookup func(id string) *firewallRuleAPI
-type firewallPageLookup func(vm string) (map[string]any, int)
+type firewallPageLookup func(vm string, shared bool) (map[string]any, int)
 
 func (c *Client) readFirewallRule(ctx context.Context, group, id string) (*firewallRuleAPI, error) {
-	find, err := c.firewallRules.get(ctx, group, c, (*Client).loadFirewallRules)
+	find, _, err := c.firewallRules.get(ctx, group, c, (*Client).loadFirewallRules)
 	if err != nil {
 		return nil, err
 	}
@@ -147,11 +154,11 @@ func copyFirewallField[T any](v *T) *T {
 }
 
 func (c *Client) readFirewallAttachment(ctx context.Context, path, vm string) (map[string]any, int, error) {
-	find, err := c.firewallPages.get(ctx, path, c, (*Client).loadFirewallPage)
+	find, shared, err := c.firewallPages.get(ctx, path, c, (*Client).loadFirewallPage)
 	if err != nil {
 		return nil, 0, err
 	}
-	item, count := find(vm)
+	item, count := find(vm, shared)
 	return item, count, nil
 }
 
@@ -165,10 +172,13 @@ func (c *Client) loadFirewallPage(ctx context.Context, path string) (firewallPag
 		}
 		return nil, err
 	}
-	return func(vm string) (map[string]any, int) {
+	return func(vm string, shared bool) (map[string]any, int) {
 		for _, item := range items {
 			if item["vm_id"] == vm {
-				return copyFirewallJSON(item).(map[string]any), len(items)
+				if shared {
+					item = copyFirewallJSON(item).(map[string]any)
+				}
+				return item, len(items)
 			}
 		}
 		return nil, len(items)

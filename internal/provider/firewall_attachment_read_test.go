@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -81,6 +82,73 @@ func TestFirewallAttachmentReadsShareEachPage(t *testing.T) {
 		}
 		if err := read(101); err != nil || calls.Load() != 4 {
 			t.Fatalf("later refresh must read both pages again: calls=%d err=%v", calls.Load(), err)
+		}
+	})
+}
+
+func TestFirewallAttachmentFailedGETIsPrivate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewFirewallAttachmentResource().(*networkResource)
+		schema := networkTestSchema(r)
+		release := make(chan struct{})
+		var calls atomic.Int32
+		r.client = networkTestClient(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Host != "network-fixture.test" || req.URL.Query().Get("workspace_id") != "workspace" ||
+				req.Header.Get("Authorization") != "Bearer fixture" {
+				t.Error("read switched client settings")
+			}
+			switch calls.Add(1) {
+			case 1:
+				<-release
+				w.WriteHeader(http.StatusNotFound)
+			case 2:
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(http.StatusServiceUnavailable)
+			default:
+				fmt.Fprint(w, `[{"vm_id":"second","network_id":"net"}]`)
+			}
+		})
+
+		read := func(ctx context.Context, vm string) <-chan resource.ReadResponse {
+			state := tfsdk.State{Schema: schema}
+			v := networkValues{"id": types.StringValue(vm), "firewall_group_id": types.StringValue("g"), "vm_id": types.StringValue(vm), "network_id": types.StringNull()}
+			if d := r.set(ctx, &state, v); d.HasError() {
+				t.Fatal(d)
+			}
+			done := make(chan resource.ReadResponse, 1)
+			go func() {
+				resp := resource.ReadResponse{State: state}
+				r.Read(ctx, resource.ReadRequest{State: state}, &resp)
+				done <- resp
+			}()
+			synctest.Wait()
+			return done
+		}
+		first := read(t.Context(), "first")
+		second := read(t.Context(), "second")
+		ctx, cancel := context.WithCancel(t.Context())
+		third := read(ctx, "third")
+		cancel()
+		if resp := <-third; !resp.Diagnostics.HasError() || resp.State.Raw.IsNull() {
+			t.Fatal("canceled caller should retain its state and report an error")
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("expected one outstanding GET, got %d", calls.Load())
+		}
+		// Both readers have already joined with the original settings.
+		r.client.workspaceID, r.client.token, r.client.endpoint = "new", "new", "https://other.test"
+		close(release)
+		if resp := <-first; resp.Diagnostics.HasError() || !resp.State.Raw.IsNull() {
+			t.Fatal("the initiating caller should observe its own 404")
+		}
+		resp := <-second
+		if resp.Diagnostics.HasError() || resp.State.Raw.IsNull() {
+			t.Fatalf("waiting caller lost its attachment: %v", resp.Diagnostics)
+		}
+		var network string
+		d := resp.State.GetAttribute(t.Context(), path.Root("network_id"), &network)
+		if d.HasError() || network != "net" || calls.Load() != 3 {
+			t.Fatalf("expected private GET and one retry, got network=%q calls=%d: %v", network, calls.Load(), d)
 		}
 	})
 }

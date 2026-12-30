@@ -168,7 +168,7 @@ func TestFirewallReadResultsArePrivate(t *testing.T) {
 		const page = "/networking/firewall-groups/g/attachments?limit=100&skip=0"
 		var calls atomic.Int32
 		c := networkTestClient(func(w http.ResponseWriter, req *http.Request) {
-			calls.Add(1)
+			n := calls.Add(1)
 			time.Sleep(time.Millisecond)
 			switch req.URL.Path {
 			case "/networking/firewall-groups/g":
@@ -176,6 +176,7 @@ func TestFirewallReadResultsArePrivate(t *testing.T) {
 			case "/networking/firewall-groups/g/attachments":
 				fmt.Fprint(w, `[{"vm_id":"vm","network_id":"n","extra":[{"name":"one"}]}]`)
 			default:
+				w.Header().Set("X-Request-Id", fmt.Sprintf("request-%d", n))
 				w.WriteHeader(http.StatusForbidden)
 				fmt.Fprint(w, `{"detail":[{"msg":"denied"}]}`)
 			}
@@ -203,8 +204,11 @@ func TestFirewallReadResultsArePrivate(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		if calls.Load() != 3 || t.Failed() {
-			t.Fatalf("expected three shared requests, got %d", calls.Load())
+		if calls.Load() != 4 || t.Failed() {
+			t.Fatalf("expected two shared successes and two private failures, got %d calls", calls.Load())
+		}
+		if failures[0].RequestID == failures[1].RequestID {
+			t.Fatal("both readers used the same failed GET")
 		}
 
 		*rules[0].PortStart, *rules[0].PortEnd, *rules[0].Priority = 4, 5, 6
