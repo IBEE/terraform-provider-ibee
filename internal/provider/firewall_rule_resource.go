@@ -259,7 +259,7 @@ func (r *firewallRuleResource) Read(ctx context.Context, req resource.ReadReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	rules, err := r.group(ctx, state.GroupID.ValueString())
+	rules, err := r.client.firewallRules.get(ctx, state.GroupID.ValueString(), r.group)
 	if err != nil {
 		if IsNotFound(err) {
 			resp.State.RemoveResource(ctx)

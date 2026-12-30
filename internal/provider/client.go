@@ -25,6 +25,10 @@ type Client struct {
 	operationTimeout time.Duration
 	pollInterval     time.Duration
 	retryDelay       time.Duration
+
+	// A configured client belongs to exactly one workspace.
+	firewallRules firewallReads[[]firewallRuleAPI]
+	firewallPages firewallReads[[]map[string]any]
 }
 
 func NewClient(endpoint, token, workspaceID string) *Client {
@@ -149,6 +153,14 @@ func (c *Client) doH(ctx context.Context, method, requestPath string, headers ma
 		if err != nil {
 			return fmt.Errorf("encode API request: %w", err)
 		}
+	}
+	// Even an unsuccessful write may have reached the server. Don't let
+	// refreshes join reads from before or during a mutation.
+	if method != http.MethodGet && method != http.MethodHead {
+		c.firewallRules.beginWrite()
+		c.firewallPages.beginWrite()
+		defer c.firewallRules.endWrite()
+		defer c.firewallPages.endWrite()
 	}
 	var data []byte
 	for attempt := 0; ; attempt++ {
