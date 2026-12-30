@@ -17,6 +17,14 @@ import (
 
 // Client uses public API authentication; trusted tenant headers belong to the gateway.
 type Client struct {
+	clientSettings
+	firewallRules firewallReads[firewallRuleLookup]
+	firewallPages firewallReads[firewallPageLookup]
+}
+
+// Keep request settings separate from the locks so a shared GET can pin its
+// identity for every attempt, without copying any synchronization state.
+type clientSettings struct {
 	endpoint         string
 	token            string
 	workspaceID      string
@@ -25,19 +33,15 @@ type Client struct {
 	operationTimeout time.Duration
 	pollInterval     time.Duration
 	retryDelay       time.Duration
-
-	// A configured client belongs to exactly one workspace.
-	firewallRules firewallReads[[]firewallRuleAPI]
-	firewallPages firewallReads[[]map[string]any]
 }
 
 func NewClient(endpoint, token, workspaceID string) *Client {
-	return &Client{
+	return &Client{clientSettings: clientSettings{
 		endpoint: strings.TrimRight(endpoint, "/"), token: token, workspaceID: workspaceID,
 		userAgent:        "terraform-provider-ibee/dev",
 		http:             &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		operationTimeout: 20 * time.Minute, pollInterval: 2 * time.Second, retryDelay: 250 * time.Millisecond,
-	}
+	}}
 }
 
 type apiError struct {

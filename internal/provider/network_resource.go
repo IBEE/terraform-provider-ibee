@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -304,21 +303,22 @@ func (r *networkResource) fetch(ctx context.Context, v networkValues) (map[strin
 			if r.listPage {
 				target = fmt.Sprintf("%s?limit=100&skip=%d", p, skip)
 			}
-			var items []map[string]any
-			var err error
 			if r.shareFirewallPages {
-				items, err = r.client.firewallPages.get(ctx, target, r.client.networkList)
-			} else {
-				items, err = r.client.networkList(ctx, target)
+				item, count, err := r.client.readFirewallAttachment(ctx, target, ident)
+				if err != nil || item != nil {
+					return item, err
+				}
+				if !r.listPage || count < 100 {
+					break
+				}
+				continue
 			}
+			items, err := r.client.networkList(ctx, target)
 			if err != nil {
 				return nil, err
 			}
 			for _, out := range items {
 				if out[r.idField] == ident {
-					if r.shareFirewallPages {
-						return maps.Clone(out), nil
-					}
 					return out, nil
 				}
 			}
